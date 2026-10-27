@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets
+.env
+
+# Run output and built indexes; never commit
+runs/
+experiments/
+indexes/
