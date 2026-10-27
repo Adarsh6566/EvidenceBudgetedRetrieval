@@ -2,11 +2,20 @@
 
 A research project on retrieval systems that decide, under a cost and latency budget, when to retrieve more evidence, when they have enough to answer, and when to abstain.
 
-**Current stage: Stage 0 (problem definition).** Foundation document drafted; no code yet.
+**Current stage: Stage 1 (experimental design and pilot specification).** Design documents only; no code yet.
 
 ## Start here
 
 - **[STAGE0-FOUNDATION.md](STAGE0-FOUNDATION.md)** — research questions, hypotheses, definitions, metrics, baselines, benchmark design, and scope.
+
+## Stage 1 — experimental design
+
+| Document | Contents |
+|---|---|
+| [docs/STAGE1-DECISIONS.md](docs/STAGE1-DECISIONS.md) | Audit of Stage 0; decisions on the primary endpoint, unsupported-answer rate, leakage, novelty, budget fairness, evaluation reliability, answerability/conflicts, baselines; open items |
+| [docs/STAGE1-LITERATURE-REVIEW.md](docs/STAGE1-LITERATURE-REVIEW.md) | Targeted audit of adaptive retrieval, iterative retrieval, citation evaluation, abstention, and benchmark papers, with verified vs unverified facts |
+| [docs/STAGE1-PILOT-SPECIFICATION.md](docs/STAGE1-PILOT-SPECIFICATION.md) | 100-question pilot: world model, evidence units, renderers, defects, gold, audit, splits and leakage; executable metric definitions with worked examples; baseline run matrix, logging, failure criteria |
+| [docs/STAGE1-IMPLEMENTATION-PLAN.md](docs/STAGE1-IMPLEMENTATION-PLAN.md) | Milestones M1–M10 with files, inputs/outputs, tests, dependencies, acceptance criteria |
 
 ## Problem statement
 
