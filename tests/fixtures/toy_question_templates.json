@@ -1,0 +1,44 @@
+{
+  "attribute_phrases": {
+    "lead": ["team lead", "team leader"],
+    "oncall_rotation": ["on-call rotation", "on call schedule"],
+    "team": ["team membership", "team it belongs to"],
+    "role": ["job role", "role"],
+    "owner_team": ["owning team", "responsible team"],
+    "tier": ["service tier", "tier"],
+    "rate_limit_rps": ["rate limit", "requests per second limit"],
+    "retention_days": ["data retention period", "data retention"],
+    "region": ["deployment region", "region"],
+    "served_by": ["serving service", "backend service"],
+    "default_page_size": ["default page size", "page size"],
+    "timeout_ms": ["request timeout", "timeout"],
+    "auth_scope": ["authorization scope", "auth scope"],
+    "release_date": ["release date", "launch date"],
+    "subject_service": ["covered service", "service it covers"],
+    "value_days": ["policy duration", "duration in days"],
+    "effective_date": ["effective date", "date it takes effect"]
+  },
+  "templates": {
+    "T1": [
+      "What is the {attribute_phrase} of {subject}?",
+      "Can you tell me the {attribute_phrase} for {subject}?",
+      "Which {attribute_phrase} does {subject} have?",
+      "Could you look up the {attribute_phrase} of {subject}?",
+      "I would like to know the {attribute_phrase} of {subject}, please?"
+    ],
+    "T4": [
+      "What is the current {attribute_phrase} of {subject}?",
+      "Right now, what is the {attribute_phrase} for {subject}?",
+      "What {attribute_phrase} does {subject} currently have?",
+      "As of today, what is the {attribute_phrase} of {subject}?",
+      "Is there a current {attribute_phrase} for {subject}, and what is it?"
+    ],
+    "T7": [
+      "What is the {attribute_phrase} of {subject}?",
+      "Can you tell me the {attribute_phrase} for {subject}?",
+      "Which {attribute_phrase} does {subject} have?",
+      "Could you look up the {attribute_phrase} of {subject}?",
+      "I would like to know the {attribute_phrase} of {subject}, please?"
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+# Deliberately invalid module for T-U7. Stored as .py.txt so it is never imported, collected or scanned
+# as part of code/ebr. Each numbered violation must be flagged by tests/unit/determinism_lint.py.
+import random                      # 1  DET-IMPORT
+import uuid                        # 2  DET-IMPORT
+import time                        # 3  DET-IMPORT
+import numpy.random                # 4  DET-IMPORT
+from random import choice          # 5  DET-IMPORT
+import datetime
+import os
+
+stamp = datetime.datetime.now()    # 6  DET-NOW
+key = hash("salted per process")   # 7  DET-HASH
+names = os.listdir(".")            # 8  DET-LISTDIR
+ratio = 0.5                        # 9  DET-FLOAT (literal)
+share = float(3)                   # 10 DET-FLOAT (call)
+half = 3 / 2                       # 11 DET-FLOAT (true division)
+for item in {1, 2, 3}:             # 12 DET-SET-ITER
+    print(item)
+ok = sorted(os.listdir("."))       # allowed: wrapped in sorted(...)

@@ -1,0 +1,6 @@
+# API-only dependencies, kept apart from the research core (which is standard-library only).
+# Installed with:  .venv/Scripts/python -m pip install -r requirements-api.txt
+# The three direct requirements are pinned to the versions the API was developed and tested with.
+fastapi==0.162.2
+uvicorn==0.54.0
+httpx==0.28.1   # used by FastAPI's test client only

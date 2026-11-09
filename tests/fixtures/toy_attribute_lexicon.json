@@ -1,0 +1,19 @@
+{
+  "lead": ["team lead", "lead", "leader"],
+  "oncall_rotation": ["on-call rotation", "on call", "oncall", "rotation"],
+  "team": ["team membership", "belongs to", "member of"],
+  "role": ["job role", "role", "position"],
+  "owner_team": ["owning team", "owner", "owns", "responsible team"],
+  "tier": ["service tier", "tier", "criticality"],
+  "rate_limit_rps": ["rate limit", "requests per second", "throttle"],
+  "retention_days": ["data retention period", "data retention", "retention period"],
+  "region": ["deployment region", "region", "deployed"],
+  "served_by": ["serving service", "served by", "backend service"],
+  "default_page_size": ["default page size", "page size", "items per page"],
+  "timeout_ms": ["request timeout", "timeout", "time out"],
+  "auth_scope": ["authorization scope", "auth scope", "scope", "permission"],
+  "release_date": ["release date", "launch date", "released"],
+  "subject_service": ["covered service", "applies to", "covers"],
+  "value_days": ["policy duration", "duration", "number of days", "days"],
+  "effective_date": ["effective date", "takes effect", "effective"]
+}

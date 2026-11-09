@@ -1,0 +1,39 @@
+{
+  "world": {
+    "reference_date": "2026-09-30",
+    "timeline_start": "2024-01-01",
+    "entity_counts": {"team": 2, "person": 4, "service": 3, "endpoint": 2, "api_version": 3, "policy": 2},
+    "name_pools": {
+      "team": ["Kestrel", "Orion", "Tern"],
+      "person": ["Mira K.", "Ravi D.", "Tomas W.", "Ana L.", "Pia R.", "Leo S."],
+      "service": ["pricing-svc", "label-svc", "routing-svc", "tracking-svc"],
+      "endpoint": ["GET /v1/labels", "POST /v1/shipments", "GET /v1/routes"],
+      "api_version": ["labels v1", "labels v2", "shipments v1", "routes v1"],
+      "policy": ["Audit Log Retention", "Backup Retention", "Access Review"]
+    },
+    "name_denylist": ["Jordan Q.", "Sam Z."],
+    "attributes": {
+      "team": ["lead", "oncall_rotation"],
+      "person": ["team", "role"],
+      "service": ["owner_team", "tier", "rate_limit_rps", "retention_days", "region"],
+      "endpoint": ["served_by", "default_page_size", "timeout_ms", "auth_scope"],
+      "api_version": ["release_date"],
+      "policy": ["subject_service", "value_days", "effective_date"]
+    },
+    "int_bounds": {
+      "service.rate_limit_rps": {"min": 50, "max": 500},
+      "service.retention_days": {"min": 30, "max": 365},
+      "endpoint.default_page_size": {"min": 10, "max": 200},
+      "endpoint.timeout_ms": {"min": 100, "max": 5000},
+      "policy.value_days": {"min": 30, "max": 365}
+    },
+    "str_values": {
+      "endpoint.auth_scope": ["labels:read", "labels:write", "routes:read", "shipments:write"]
+    },
+    "date_bounds": {
+      "api_version.release_date": {"min": "2024-01-01", "max": "2026-09-30"},
+      "policy.effective_date": {"min": "2024-01-01", "max": "2026-09-30"}
+    },
+    "history": {"probability_numerator": 1, "probability_denominator": 2, "max_links": 3}
+  }
+}

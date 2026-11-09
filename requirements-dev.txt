@@ -1,0 +1,2 @@
+# Test dependency of the research core (the core itself is standard-library only).
+pytest==9.2.0

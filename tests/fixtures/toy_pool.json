@@ -1,0 +1,33 @@
+{
+  "titles": {
+    "svc_page": "Service {name}",
+    "team_page": "Team {name}",
+    "policy_page": "Policy {name}"
+  },
+  "frames": {
+    "service.tier": [
+      "{subject} is classified as {value}.",
+      "The service tier of {subject} is {value}."
+    ],
+    "service.region": [
+      "{subject} runs in the {value} region.",
+      "{subject} is deployed to {value}."
+    ],
+    "team.oncall_rotation": [
+      "The on-call rotation of {subject} is {value}.",
+      "{subject} uses a {value} on-call rotation."
+    ],
+    "policy.subject_service": [
+      "The policy {subject} applies to {value}.",
+      "{subject} is the policy for {value}."
+    ],
+    "policy.value_days": [
+      "The policy {subject} sets the value to {value} days.",
+      "Under {subject} the period is {value} days."
+    ],
+    "policy.effective_date": [
+      "The policy {subject} takes effect on {value}.",
+      "{subject} is effective from {value}."
+    ]
+  }
+}

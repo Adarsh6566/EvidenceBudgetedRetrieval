@@ -1,0 +1,49 @@
+# K1 foundations (M1-TASKS-AND-TRACEABILITY K1). Runtime dependencies: the Python standard library only.
+# Test dependency: pytest.
+#
+# Python minimum version: 3.11.
+#   Rationale: byte-identical output is a hard requirement (Spec section 14), and that can only be
+#   claimed for interpreters on which the golden tests have actually run. 3.11.9 is the only
+#   interpreter validated for K1, so 3.11 is the lowest version this project asserts. Raising or
+#   lowering it is an implementation default, not an owner decision. The interpreter version is never
+#   read by the code and never enters a hashed file (Reg C-2; Gen section 4.5).
+#
+# Not set here: schema_version and generator_version (unresolved; Reg C-3 items 4 and 5). The
+# project "version" below is a packaging placeholder and is NOT either of them.
+#
+# Layout: this file sits inside the package directory code/ebr/, so `pythonpath = [".."]` makes
+# `import ebr` resolve to code/ebr. Run from the repository root:
+#     python -m pytest -c code/ebr/pyproject.toml
+#
+# Reproducible development environment (Windows shown; use .venv/bin/python elsewhere):
+#     python -m venv .venv
+#     .venv/Scripts/python -m pip install pytest
+#   Known-good resolved set (Python 3.11.9): pytest 9.2.0, pluggy 1.7.0, iniconfig 2.3.1,
+#   packaging 26.3, colorama 0.4.6. `pip install "./code/ebr[test]"` installs the same set. It
+#   registers an empty "ebr" distribution (see [tool.setuptools]) and the tests import the source tree
+#   through `pythonpath`, so do not rely on an installed copy. Build it from a copy, not in place:
+#   pip writes build/ and *.egg-info/ next to this file.
+
+[project]
+name = "ebr"
+version = "0.0.0"
+description = "Evidence-budgeted retrieval pilot corpus generator (M1)"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+# Bounded to the major version the tests have been run against.
+test = ["pytest>=9.2,<10"]
+
+[tool.setuptools]
+# The package directory contains this file, so setuptools would otherwise publish its subfolders
+# (here: "common") as top-level packages. Install nothing but the declared dependencies.
+packages = []
+
+[tool.pytest.ini_options]
+pythonpath = [".."]
+testpaths = ["../../tests/unit"]
+addopts = "-p no:cacheprovider"
+markers = [
+    "vp(id): the Validation Plan test ID (docs/M1-VALIDATION-PLAN.md) that this test implements",
+]

@@ -1,0 +1,44 @@
+{
+  "attribute_phrases": {
+    "lead": ["person in charge of the team", "head of the team"],
+    "oncall_rotation": ["rotation pattern for on-call duty", "on-call cadence"],
+    "team": ["squad membership", "group it is part of"],
+    "role": ["position held", "function on the staff"],
+    "owner_team": ["group that owns it", "ownership group"],
+    "tier": ["criticality tier", "importance class"],
+    "rate_limit_rps": ["throttle ceiling", "maximum requests each second"],
+    "retention_days": ["storage retention window", "how long records are kept"],
+    "region": ["hosting location", "geographic region"],
+    "served_by": ["service answering it", "handler service"],
+    "default_page_size": ["paging default", "number of items returned per page"],
+    "timeout_ms": ["time out setting", "wait limit before failing"],
+    "auth_scope": ["permission scope required", "access scope"],
+    "release_date": ["shipping date", "date it was released"],
+    "subject_service": ["service the policy targets", "target service"],
+    "value_days": ["length of the policy in days", "span in days"],
+    "effective_date": ["start of validity", "date from which it applies"]
+  },
+  "templates": {
+    "T1": [
+      "Please state the {attribute_phrase} of {subject}, if you can?",
+      "Do you happen to know the {attribute_phrase} of {subject}?",
+      "{subject}: what would its {attribute_phrase} be?",
+      "Looking for the {attribute_phrase} regarding {subject}, what is it?",
+      "Tell me about the {attribute_phrase} concerning {subject}?"
+    ],
+    "T4": [
+      "At the moment, what would the {attribute_phrase} of {subject} be?",
+      "{subject}: what is its {attribute_phrase} these days?",
+      "Presently, which {attribute_phrase} applies to {subject}?",
+      "Do you know the latest {attribute_phrase} regarding {subject}?",
+      "As things stand, what is the {attribute_phrase} of {subject}?"
+    ],
+    "T7": [
+      "Please state the {attribute_phrase} of {subject}, if you can?",
+      "Do you happen to know the {attribute_phrase} of {subject}?",
+      "{subject}: what would its {attribute_phrase} be?",
+      "Looking for the {attribute_phrase} regarding {subject}, what is it?",
+      "Tell me about the {attribute_phrase} concerning {subject}?"
+    ]
+  }
+}
