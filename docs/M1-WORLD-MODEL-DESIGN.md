@@ -57,7 +57,7 @@ There are two ID layers. **Internal keys** are stable and human-readable, and ar
 | Chunk | `<doc_key>#c<nnn>@<snapshot_kind>` | `chunk_id` = `c_` + 12 hex | salted SHA-256 of (`doc_id`, ordinal, chunk-text SHA-256) |
 | Base question | `q` + 3 digits (`q001`–`q100`) | none | — |
 | Instance | `<base_qid>@clean` or `<base_qid>@<variant>@s<seed>` (Spec §6.1 form) | `instance_id` = `i_` + 16 hex | salted SHA-256 of internal instance key |
-| Snapshot | `clean`, `C_missing@s11`, … | `snapshot_id` = 16 hex | SHA-256 of the snapshot's public manifest (Generator §5.4) |
+| Snapshot | `snapshot_key`: `clean`, `C_missing@s11`, … | `snapshot_id` = 16 hex | first 16 hex characters of `snapshot_hash` = SHA-256 of `snapshot_content` (the `snapshot_key` plus the SHA-256 of `documents.jsonl` and of `chunks.jsonl`; Generator §5.4; Reg C-2) |
 
 ### 2.1 Salt and threat model
 
@@ -173,12 +173,19 @@ Documents are built from a **render plan** first, then rendered to text. Defects
 | Field | Type | Constraint | Serves |
 |---|---|---|---|
 | `block_key` | str | `<doc_key>#b<nnn>` | diff identity |
-| `kind` | enum{header, eu, filler, signal} | `eu` and `signal` blocks carry exactly one statement | Spec §2.1 (one statement per paragraph/turn/field/row) |
-| `statement_ref` | str? | `fact_id`, counterfact ID or signal ID; required iff kind ∈ {eu, signal} | provenance |
+| `kind` | enum{header, eu, filler, signal} | `signal` blocks, and `eu` blocks with `unit_kind` `text` or `ownership_row`, carry exactly one statement. A `record_row` block is one presented row and asserts every business-field fact in its `field_bindings` (Reg U-2, C-1). An `index_entry` block is one index entry (Reg D-1). | Spec §2.1 (one statement per paragraph/turn/field/row); Reg U-2 |
+| ★`unit_kind` | enum{text, record_row, ownership_row, index_entry} | required iff kind ∈ {eu, signal}; `signal` blocks are `text` (§3.4.2) | Reg C-1 |
+| `statement_ref` | str? | `fact_id`, counterfact ID or signal ID; required iff kind ∈ {eu, signal} and `unit_kind` ∈ {text, ownership_row}; absent for `record_row` and `index_entry`, whose facts come from the C-1 fields below | provenance |
+| ★`record_key` | str? | required iff `unit_kind` = `record_row`; the `entity_id` of the incident or deployment (e.g. `inc:INC-0112`). A counter-row carries its target record's own key. | Reg C-1 |
+| ★`field_bindings` | object? | required iff `unit_kind` = `record_row`. One key per business field rendered with a value: incidents `service`, `severity`, `opened`, `closed`, `root_cause`; deployments `service`, `version`, `date`. `updated` is never bound (Reg U-2). Each value is a fact ID whose subject is `record_key` and whose attribute equals the key, or a counterfact ID whose `target_fact_id` has that subject and attribute. A counter-row binds every field other than its `counterfact_fields` entry to the same fact ID as the true row of the same `record_key`, and the contested field to the counterfact ID. Fields without a value: §3.4.2 item 4. | Reg C-1 |
+| ★`counterfact_fields` | list[str]? | required iff `unit_kind` = `record_row`; empty for a true row, exactly one entry for a counter-row | Reg C-1, D-4 |
+| ★`partition_id`, ★`listed_keys` | str?, list[str]? | required iff `unit_kind` = `index_entry`; `listed_keys` equals the world model's partition members; no `field_bindings`. The form of `partition_id` follows D-6 and is not fixed here. | Reg C-1, D-1 |
 | `template_id` | str | from the pool catalogue | determinism, L5 audit |
 | `params` | object | canonical JSON; no free text except names and values from the world | rendering |
 | `date` | date? | turn, comment or row date where the source has per-block dates (issues, meetings) | precedence rule 1 |
 | `effective_immediately` | bool | default false; only meetings, only via a controlled template | Spec §1.3 rule 3 |
+
+**Index documents (Reg D-1, approved 2026-11-03).** For each indexed table there is one document `<table>_index` (source `db`). Its header states the table's coverage period, and it has one `index_entry` block per partition in coverage, whether or not the partition has records. An entry has status `complete` and lists its keys, or `(none)`. **Blocked, not specified here:** the `doc_class` value of an index document (the enum above has none); the partition identity and the coverage period (Reg D-6, not approved); which tables are indexed (not decided).
 
 ### 3.4 `EvidenceUnit` (hidden, `eu_sidecar.jsonl`, **one file per snapshot**)
 
@@ -198,6 +205,12 @@ The Spec §2.1 fields, plus the ★ fields. Spans are per snapshot, because a va
 | `doc_date` | date or month | the visible date applying to the statement (block date if present, else document date) |
 | `role` | enum{current, superseded, conflict, distractor, restatement, **signal**} | Spec §2.1 enum plus `signal` (**OD-8**). Assigned per snapshot (§3.4.1). |
 | `injected_by` | str? | `<variant>:<base_qid>:<op_index>`, or null |
+| ★`unit_kind`, ★`record_key`, ★`field_bindings`, ★`counterfact_fields`, ★`partition_id`, ★`listed_keys` | as in the block (§3.3) | copied from the EU's block; present exactly when the block requires them (Reg C-1) |
+| ★`field_spans` | object? | required iff `unit_kind` = `record_row`; for each key of `field_bindings`, `{char_start, char_end}` inside the EU's span; per snapshot like every span (Reg C-1) |
+| ★`origin` | enum{clean, injected} | `injected` for an EU created by a defect op, else `clean`; the same meaning as `Document.origin` (Reg D-4) |
+| ★`slot_eligible` | bool | evaluator-only (Reg D-4). For `text` and `ownership_row` EUs: `true` iff `role` ∈ {current, restatement} (§3.4.1; Spec §2.3). For `record_row` and `index_entry` EUs: §3.4.2 items 8, 9 and 10. |
+
+The fields `fact_id`, `statement_kind`, `statement_ref` and `asserted_value` describe `text` and `ownership_row` units. For `record_row` and `index_entry` units see §3.4.2 items 5 and 6.
 
 #### 3.4.1 Role assignment (per snapshot, pure function)
 
@@ -211,6 +224,21 @@ The Spec §2.1 fields, plus the ★ fields. Spans are per snapshot, because a va
 `current` and `restatement` are both admissible slot members (Spec §2.3). The distinction only aids audit.
 
 In the clean snapshot, roles are purely fact-based (rules 4–6). "Near-miss" in clean is a *relation* between a fact and a question, checked by the D(q) predicate (Defects §3.4). It is not a stored role, so F4's "a near-miss distractor EU exists" is evaluated with that predicate.
+
+#### 3.4.2 Row and index metadata (Reg §C-1, approved 2026-11-03)
+
+1. **Units.** A `text` EU asserts one fact. An `ownership_row` EU asserts exactly one fact (`statement_ref`). A `record_row` EU is one presented `incidents` or `deployments` row and asserts every business-field fact in its `field_bindings` (Reg U-2). An `index_entry` EU asserts no business-field fact.
+2. **`field_bindings`.** The key set and the value rules are those of the `field_bindings` row in §3.3. `updated` is row metadata and is never bound.
+3. **Counter-rows.** A counter-row has exactly one `counterfact_fields` entry. Every other field has the same fact ID as the true row of the same `record_key`; the contested field is bound to the counterfact ID.
+4. **Fields without a value (null, not applicable): not specified here.** Their representation is conditional on the separate NULL decision (Reg NULL §), which is **not approved**. Until it is decided, the representation is undefined, and no field for it is added to this schema.
+5. **Index entries.** `unit_kind` = `index_entry` with `partition_id` and `listed_keys` (the hidden fields of Reg D-1) and no `field_bindings`. The **EU ID form** for `record_row` and `index_entry` EUs is **not specified here**: it depends on the proposed Reg A-6, which is not applied. The `eu_id` scheme of §3.4 describes `text` and `ownership_row` units only.
+6. **Not yet specified for row and index units.** The values of `fact_id`, `statement_kind` and `asserted_value`, and the §3.4.1 role rules for `record_row` and `index_entry` EUs (except the counter-row flags of item 8), are not specified here. They belong to the wider update of this document for the approved U-2, D-4 and D-1 (Reg K-10), which is outside Reg §C-1.
+7. **Versioning: unresolved.** Whether these added fields need a `schema_version` bump is governed by §6 and Generator §6 and is not decided (Reg §C-1 item 8).
+8. **Counter-rows (Reg D-4, U-2; approved).** A `record_row` EU created by a `conflicting` op has `origin` = `injected`, `role` = `conflict` and `slot_eligible` = `false`. It is never a member of any question's required-evidence slots, for any field. For a genuine-conflict instance it is a member of that instance's `conflict_evidence`, which Spec §9.1 appends at scoring time; for a resolvable instance `conflict_evidence` is null. Chunk co-location confers no slot credit. Its contested field is never a partition-key field (Reg I-3 first clause); the partition-key fields follow D-6, which is not approved.
+9. **Blocked by unresolved decisions; not defined here.** The EU ID form of row and index EUs (A-6, not applied); null and not-applicable fields (NULL, not approved); a row-level or EU-level reservation or exclusivity unit (I-2, PC-4, not approved; Reg RR-1 keeps reservation fact-level); the S5 disjointness comparison (D1–D3, not decided); the partition rule and coverage (D-6, not approved); the roles and `slot_eligible` of true `record_row` EUs and of `index_entry` EUs beyond items 8 and 10 (the wider update, K-10).
+10. **Slot mapping and true-row flags (Reg RR-3A, RR-3B; approved 2026-11-04).**
+    - **Slot mapping (RR-3A).** A slot-eligible `record_row` EU belongs to the slot of each fact in its `field_bindings` that is not in `counterfact_fields`. The counterfact condition is a guard; it does not assert that a slot-eligible row can carry counterfact fields. An `index_entry` EU fills its `I_π` slot (Reg U-1); its flags and EU ID are not specified here. A question's required evidence includes only the slots on its own evidence path.
+    - **True-row flags (RR-3B).** A true `record_row` EU has `origin` = `clean` (definitional: WM §3.4, the `origin` row). Reg U-2 identifies the row of the key's resolved version as the row eligible to fill `R_k` (the count slot defined in Reg U-1). The complete eligibility rule, including the treatment of other rows and the `role` mechanics, remains for the wider update (K-10). This design does not assign a universal `role` to a true row and does not state that `slot_eligible` is `true` for all true rows.
 
 ### 3.5 `Chunk` (public `chunks.jsonl`; hidden `chunk_map.jsonl`)
 
@@ -238,8 +266,8 @@ Counterfacts and signals are **never** added to `world.json`. The world stays th
 | `text_sha256` | str | SHA-256 of `text` | INV-Q3 (identical across instances; R0 reuse) |
 | `answer_schema` | `{kind: enum{value, entity, count, date, boolean}, unit?}` | | Spec §6.1, §9.2 |
 | `path` | list[fact_id] | the relation path of the primary alternative, in hop order | Spec §2.3 |
-| `anchor_fact_ids` | list[fact_id] | ≥ 1 for T1–T6; ∅ for T7 | defect targeting (Defects §2) |
-| `reserved_fact_ids` | list[fact_id] | anchors plus the facts derived from them | exclusivity (INV-Q5) |
+| `anchor_fact_ids` | list[fact_id] | ≥ 1 for T1–T6; ∅ for T7. For T6, the fact (k, f) of each listed key (Reg RR-2) | defect targeting (Defects §2) |
+| `reserved_fact_ids` | list[fact_id] | anchors plus the facts derived from them. Fact-level; collateral facts of a whole-row operation need not be reserved (Reg RR-1) | exclusivity (INV-Q5) |
 | `services`, `teams` | list[entity_id] | | Spec §4.3 spread constraint |
 | `world_answerable` | bool | `false` iff T7 | Spec §4.1, §4.2 |
 | `eligible_modes` | list[mode] | computed by the eligibility predicates (Defects §2.3) | assignment |
@@ -250,6 +278,13 @@ Counterfacts and signals are **never** added to `world.json`. The world stays th
 Fields follow Spec §6.1 exactly: `question_id`, `instance_id` (the internal key form), `corpus_variant`, `defect` (`{type, mode, seed}` or null), `world_answerable`, `corpus_answerable`, `gold_response_type` ∈ {answer, abstain, answer_with_conflict, diagnostic}, `answer_schema`, `gold_values`, `aliases`, `numeric_tolerance` (int, 0 in the pilot), `required_evidence` (alternatives → slots → `eu_id`s), `conflict_evidence` (one slot per side, or null), `gold_claims` (`{claim, slots, answer_critical}`).
 
 ★`computed_from`: `{world_sha256, plan_sha256, sidecar_sha256, manifest_sha256?}`. This makes gold traceable to the exact inputs it was computed from.
+
+**Count and conflict gold (Reg U-1 item 4, I-1, OD-3 items 3 and 3b; approved).**
+
+- ★`count_spec` (count questions only): `status`, `value`, `keys`. `status` takes the five states defined by Reg U-1 (complete enumeration, known zero, incomplete enumeration, unknown completeness, conflict); the register spells only `incomplete_enumeration` and `unknown_completeness` as identifiers, so the other three identifiers are not fixed here. `value` and `keys` are the fields named in Reg I-1. How `value` is represented when `status` is `conflict` is not specified here.
+- `required_evidence` for a count question is the single alternative of Reg U-1 item 4: one slot per partition in the window (its index entry, `I_π`) and one slot per listed record (`R_k`: every slot-eligible EU stating the current value of the field the count filters on, namely the record's row and any admissible text statement of that field).
+- `gold_values` for `answer_with_conflict`: for T5 comparisons and T6 counts, the answer under each side; for a final-hop direct-value conflict, the two contested values.
+- A per-side record (contested subject, field, value, value aliases, field aliases, the answer under that side and its aliases, validated under A1–A5) is required for genuine instances by Reg OD-3 item 3b. **Blocked:** the register gives no field name or shape for it.
 
 Gold is a **pure function** of (question, world, snapshot render plan, sidecar, defect manifest) (Spec §6.1; Defects §4).
 
@@ -278,15 +313,23 @@ See [M1-DEFECT-TRANSFORMS §1.3](M1-DEFECT-TRANSFORMS.md) for the operation sche
 
 ### 3.11 Generation metadata (every artifact directory)
 
-`artifact_manifest.json`:
+`artifact_manifest.json` (written for hidden stage directories only; for each public snapshot directory the equivalent file is the hidden `snapshot_manifest_<snapshot_key>.json`, Generator §5.2):
 
 - `schema_version` (semver; §6), `generator_version` (semver)
-- `python_impl_version` (informational)
 - `config_sha256`, `seeds` (only those that influence the artifact)
 - `inputs` (artifact name → SHA-256)
 - `outputs` (file → SHA-256, byte length, record count)
 
-There is **no wall-clock time** in any hashed file. Build times go in a non-hashed `build_info.json` (Generator §4.5).
+There is **no wall-clock time and no Python version** in any hashed file. Build times and the Python version go in a non-hashed `build_info.json` (Generator §4.5). A snapshot's identity does not take any manifest field as input (§2; Generator §5.4; Reg C-2).
+
+### 3.12 Record versions and `updated` (Reg U-2, D-3; approved)
+
+- World truth (W) holds exactly one true version of each incident and each deployment (Reg U-2, OD-4), and that version carries `updated`. `ownership` rows are fact rows, not records, and carry no `updated` (Reg D-3 scope A).
+- `updated` is the date the row version was written, in ISO `YYYY-MM-DD`. It is row-level statement-date metadata for precedence rule 1: not a business field, not an atomic fact, and never bound in `field_bindings`.
+- Constraints: incidents `opened ≤ updated`, and `closed ≤ updated` if closed; deployments `date ≤ updated`; both `updated ≤ 2026-09-30`.
+- Counter-rows: let L be max(`opened`, `closed` if present) for an incident or `date` for a deployment, computed with the counter-row's own field values. A genuine counter-row has `updated′` = `updated_true` (requires L ≤ `updated_true`). A resolvable counter-row has `updated′` in [L, `updated_true` − 1 day]; a record is resolvable-eligible only if `updated_true` > L. A counter-row with a later `updated` is never generated. Clean has exactly one row per key.
+- Statement date and ordering (Reg D-3 item 5; approved): a `record_row` EU uses the row's `updated` value as its statement date (`doc_date`) for precedence rule 1 (§4). Among rows with the same key in the same table, the later `updated` wins (rule 1). Equal `updated` with identical values is a duplicate and collapses; equal `updated` with different values is a genuine conflict (rule 5).
+- **Not specified here:** where `updated` is stored in `world.json` and the render plan, and the distribution of clean `updated` values. Both are open design choices.
 
 ## 4. Precedence: machine-readable form of Spec §1.3
 
@@ -364,7 +407,7 @@ These are **design requirements**. None is implemented or verified yet. Each wil
 | INV-Q2 | No service appears in > 25% of questions; all 6 services and 4 teams appear | Spec §4.3 |
 | INV-Q3 | `text` is identical across a question's 3 instances (`text_sha256` equal) | Spec §12.1 (R0 reuse) |
 | INV-Q4 | Filters F1–F4 hold for every accepted question | Spec §4.3 |
-| INV-Q5 | **Exclusivity:** each fact in a question's `reserved_fact_ids` is in no other question's required evidence (any alternative) | Derived from Spec §5.3 + X6; Defects §2.2 |
+| INV-Q5 | **Exclusivity:** each fact in a question's `reserved_fact_ids` is in no other question's required evidence (any alternative). This invariant is fact-level. For collateral facts removed with a whole row, isolation is established by I-1 recomputation (Reg RR-1) | Derived from Spec §5.3 + X6; Defects §2.2 |
 | INV-Q6 | T7: the `t7_missing_attribute` is undefined for that entity in the world; ≥ 1 EU of a near-miss fact (the D(q) predicate, Defects §3.4) exists in the clean corpus | Spec §4.1, F4 |
 | INV-I1 | 300 instances = 100 clean + 200 defect; every base question has exactly 1 clean + 2 defect instances, with the same mode | Spec §5.2, §5.4 |
 | INV-I2 | Diagnostic instances = the defect instances of `outdated_only_silent` questions = 8; scored = 292 | Spec §5.2, §5.4 |
@@ -372,6 +415,26 @@ These are **design requirements**. None is implemented or verified yet. Each wil
 | INV-I4 | All 3 instances of a base question share its split; dev = 60 questions / 180 instances; held-out = 40 / 120 | Spec §8.1 |
 | INV-I5 | The only reuse groups are the 100 `r0_question_text` triples; no M1 artifact carries a cost field | Spec §9.5, §13 |
 | INV-I6 | Instance internal keys are unique; public `instance_id`s are unique and opaque | Spec §8.2 |
+
+### 7.1 Invariants approved in the owner register (statements as approved; no tests allocated yet)
+
+The partition rule is Reg D-6, which is not approved. INV-IX1, INV-IX2 and INV-CHK1 are stated over "partition" as approved.
+
+| ID | Invariant | Source |
+|---|---|---|
+| INV-IX1 | Index members equal the world model's partition members, in every snapshot | Reg D-1 item 8 |
+| INV-IX2 | Exactly one entry per partition in coverage, except partitions whose entry deletion is declared in the snapshot manifest | Reg D-1 item 8, D-1a |
+| INV-CHK1 | Every indexed-table chunk holds the rows of exactly one partition, with at most 10 rows, in every snapshot | Reg B1 invariants |
+| INV-CNT1 | For every count question q and every snapshot, at most one record listed in q's window has a value of q's filtered field in genuine conflict (rule 5), whether the conflicting statement is a row or a text EU. If q is a `genuine` target, that record is q's own target record. A candidate that violates this is excluded from the admissible set. A combined variant that violates it fails loudly. Any redraw policy is I-4, which is not approved. Checked on every candidate realisation and every combined variant, for each seed. | Reg B1 invariants |
+| INV-C1 | The two gold values of a conflict are distinct | Reg OD-3 item 3b |
+| INV-C2 | Each gold value is derived from its side | Reg OD-3 item 3b |
+| INV-C3 | A resolvable counterfact changes the answer if believed, evaluated on the world model, with the policy-preferred answer well-defined | Reg OD-3 item 3b |
+| INV-C4 | T1–T3 genuine: the contested fact is final-hop and its class is not `api_behaviour` | Reg OD-3 item 3b |
+| INV-C5 | Genuine T6: `conflict_evidence[0]` is exactly the true row, and the record has no admissible text statement of the contested field | Reg OD-3 item 3b |
+| INV-C6 | T5 conflict targets are pairwise | Reg OD-3 item 3b |
+| INV-C7 | Per-side aliases satisfy A1–A5 | Reg OD-3 item 3b |
+
+Also approved (Reg OD-3 item 3b): per-side F1 with differing answers; `resolve()` returning `tie` on the contested field of a genuine instance; I-1 recomputation of all 100 questions per candidate and per combined `C_conflict` variant for seeds 11 and 23; the 13-per-seed quota (T1 2, T2 2, T3 3, T5 2, T6 4).
 
 ## 8. Deliberately not modelled
 

@@ -10,3 +10,10 @@ __pycache__/
 runs/
 experiments/
 indexes/
+
+# Generated corpus, hidden gold and manifests (Tasks K1: .gitignore adds data/)
+data/
+
+# Packaging byproducts if pip is run in place
+build/
+*.egg-info/

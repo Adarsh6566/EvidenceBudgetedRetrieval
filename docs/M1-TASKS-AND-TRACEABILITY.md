@@ -2,6 +2,7 @@
 
 **Status:** For review. Implementation has not started and waits for approval.
 **Date:** 2026-10-27
+**Status update (2026-11-04, F7 reconciliation).** The owner has decided OD-1, OD-2 and OD-3 (Reg D-2; Reg D-3, scope A; Reg OD-3 and D-7). OD-6 is partly resolved (§3.3). The option analysis in §3 is kept as the historical record, with a status line added under each decision. Statuses are taken from `M1-OWNER-DECISION-REGISTER.md`, the authority; this document decides nothing. **Not resolved here and still open:** K-10 (the wider WM update and the remaining design-document updates), S5 D1–D3, A-6, NULL, D-5, D-6, OD-4 (not reviewed in this reconciliation), and the Stage 1 amendments A-1 to A-10 (none applied).
 **Package:**
 
 - [M1-WORLD-MODEL-DESIGN.md](M1-WORLD-MODEL-DESIGN.md) (WM)
@@ -21,8 +22,8 @@ Each decision is either required by a committed rule or is an implementation nee
 | DM-1 | Defects are **operations on a structured render plan** (add/remove block or document; no modify), followed by full deterministic re-rendering | Makes the clean→variant delta exact and checkable (Spec §5.1 manifest "every EU and document added, removed, or modified"); spans stay correct | Def §1 |
 | DM-2 | RNG = **keyed counter-mode SHA-256 streams**, keyed by stage/purpose/record; stdlib only; no `random.Random`, no floats | Byte identity across platforms and versions (Spec §14); changing one stage or record cannot shift unrelated draws | Gen §3 |
 | DM-3 | Reproducibility target is **byte-identical** canonical output (not merely semantic) | Spec §14 says byte-identical, hash-checked | Gen §1, §4 |
-| DM-4 | Every T1–T6 question has **exclusive reserved (anchor) facts**; defects may remove or contest only reserved facts | Needed for X6 = 0 (non-target gold unchanged, Spec §5.3). By design argument it implies the committed target-disjointness rule (to be tested, T-I11) | Def §2; WM INV-Q5 |
-| DM-5 | Candidate sets are computed **from clean artifacts only**, before any defect seed is used | By design argument, disjointness then holds for both seeds and seeds cannot interact (to be tested, T-I11/T-I18) | Def §2.2, §1.4 |
+| DM-4 | Every T1–T6 question has **exclusive reserved (anchor) facts**; defects may remove or contest target-slot facts that are reserved facts; collateral facts removed with a whole row need not be reserved (Reg RR-1) | Needed for X6 = 0 (non-target gold unchanged, Spec §5.3). For text-fact operations, by design argument it implies the committed target-disjointness rule (to be tested, T-I11). For whole-row operations, non-target isolation is established by I-1 recomputation, and the S5 comparison unit (D3) is undecided | Def §2; WM INV-Q5 |
+| DM-5 | Candidate sets are computed **from clean artifacts only**, before any defect seed is used | By design argument, for text-fact operations, disjointness then holds for both seeds and seeds cannot interact (to be tested, T-I11/T-I18). For whole-row operations, non-target isolation is established by I-1 recomputation (Reg RR-1), and the S5 comparison unit (D3) is undecided | Def §2.2, §1.4 |
 | DM-6 | Gold uses a **set-level `resolve()`** that applies Spec §1.3 rules in order (authority filter → recency → decision) | Pairwise ranking is ambiguous with ≥ 3 statements | WM §4 |
 | DM-7 | Counterfacts and signals live **in defect manifests, never in `world.json`** | The world stays the clean truth; defects stay auditable | WM §3.6 |
 | DM-8 | **Held-out question files are sealed** outside `public/` with a hash commitment; dev and held-out hidden gold are in separate directories (`data/hidden/{build,dev,heldout}/`) | Makes held-out separation enforceable **at the artifact level** (Spec §8.1, L6). Tool-level access control is downstream (Val P17). | Gen §2.2 |
@@ -49,13 +50,13 @@ No task is accepted on a default the owner has not confirmed. The OD classes are
 |---|---|---|---|---|---|---|---|
 | **K1** Foundations | M1 | `pyproject.toml` (stdlib + pytest); `common/canonical.py`, `common/rng.py`, `common/ids.py`; `.gitignore` adds `data/` | — | now | — (no OD) | T-U3–T-U7, T-U22 | Known-answer RNG vectors committed; lint finds zero forbidden calls |
 | **K2** Schema | M1, M2 | `world/schema.py`, `world/catalogue.py` | K1 | now | confirmation of OD-5, OD-8, OD-9, OD-12 | T-U1, T-U2 | Every WM §3 record has a validator; invalid fixtures are rejected with field-level errors |
-| **K3** Precedence | M1 | `world/precedence.py` (`resolve`, `rank`, policy text) | K2 | now: rules 1–5 for `api_behaviour`, `policy`, `org` | **OD-2** (whether and how `db` rows carry a rule-1 statement date for `record` facts); confirmation of OD-7, OD-9 | T-U9 (the `record` cases `xfail` until OD-2) | Truth table passes, with no `xfail` remaining; `policy.md` text equals Spec §1.3 rules 1–5 verbatim |
+| **K3** Precedence | M1 | `world/precedence.py` (`resolve`, `rank`, policy text) | K2 | now: rules 1–5 for `api_behaviour`, `policy`, `org` | **OD-2** (decided by Reg D-3, scope A: `incidents` and `deployments` rows carry `updated`; Stage 1 amendments not applied); confirmation of OD-7, OD-9 | T-U9 (the `record` cases `xfail` until OD-2) | Truth table passes, with no `xfail` remaining; `policy.md` text equals Spec §1.3 rules 1–5 verbatim |
 | **K4** World generator | M1 | `world/generate.py`; `configs/m1/pilot.json`; toy fixture config | K2, K3 | now | confirmation of OD-12 | T-I6 (world part), T-I1 (S1 only) | Pilot entity counts per Spec §1.1; INV-W1–W7 hold; two builds byte-identical |
-| **K5** Render plan, renderers, chunker | M3 | `render/plan.py`, `render/text.py`, `corpus/chunker.py`, `corpus/snapshot.py`; `configs/m1/pools/*.json` | K4 | now | **OD-4** (anchor history in clean); **OD-2** (whether `db` tables render an `updated` column); confirmation of OD-14 | T-U12, T-U13; INV-R1–R7 | Clean snapshot builds; INV-R5 and INV-R7 hold; a human reads 1 sample per source (Plan M3 acceptance) |
-| **K6** Gold function | M4 | `gold/compute.py` | K3, K5 | now, with fixtures for the unambiguous Spec §6.2 rows | **OD-3** (conflict gold values); **OD-4**; **OD-1** (gold for T6 `fatal`, if option G or H is chosen) | T-U11 | Every Spec §6.2 row fixture passes, including the OD-dependent ones |
-| **K7** Questions | M4 | `questions/generate.py`, `questions/filters.py`, `questions/bm25_min.py`, `questions/templates/*.json` | K5, K6 | now (sampler, filters, exclusivity, T1–T5 templates) | **OD-1, OD-2, OD-3** (they change T6/T5 eligibility); confirmation of OD-6, OD-7, OD-10 | T-U14, T-U15; INV-Q1–Q6 | Exactly 100 questions in the Spec §4.1 counts; filter report written; quotas met |
+| **K5** Render plan, renderers, chunker | M3 | `render/plan.py`, `render/text.py`, `corpus/chunker.py`, `corpus/snapshot.py`; `configs/m1/pools/*.json` | K4 | now | **OD-4** (anchor history in clean); **OD-2** (decided by Reg D-3, scope A: `incidents` and `deployments` render `updated`; `ownership` rows undated); confirmation of OD-14 | T-U12, T-U13; INV-R1–R7 | Clean snapshot builds; INV-R5 and INV-R7 hold; a human reads 1 sample per source (Plan M3 acceptance) |
+| **K6** Gold function | M4 | `gold/compute.py` | K3, K5 | now, with fixtures for the unambiguous Spec §6.2 rows | **OD-3** (decided by Reg OD-3 and D-7; A-8 to A-10 not applied); **OD-4**; **OD-1** (decided by Reg D-2: index-based T6 `fatal`, gold `abstain`; A-3 and A-5 not applied) | T-U11 | Every Spec §6.2 row fixture passes, including the OD-dependent ones |
+| **K7** Questions | M4 | `questions/generate.py`, `questions/filters.py`, `questions/bm25_min.py`, `questions/templates/*.json` | K5, K6 | now (sampler, filters, exclusivity, T1–T5 templates) | **OD-1, OD-2, OD-3** (decided: Reg D-2, D-3 scope A, OD-3 and D-7; they change T6/T5 eligibility; the dependent Stage 1 amendments are not applied); confirmation of OD-6 (partly resolved, §3.3), OD-7, OD-10 | T-U14, T-U15; INV-Q1–Q6 | Exactly 100 questions in the Spec §4.1 counts; filter report written; quotas met |
 | **K8** Assignment and split | M5, M6 | `defects/assign.py`, `split/split.py` | K7 | now (algorithm, on the toy table) | everything K7 requires (the assignment's feasibility depends on eligibility) | T-U8; T-I4, T-I7 | Cells equal the Spec §5.2 table; 60/40 with T7 9/6 |
-| **K9** Defect transforms | M5 | `defects/transforms.py`, `defects/manifest.py` | K6, K8 | now, for the 6 modes not affected by OD-1/2/3 (`redundant`, `both_present`, `signalled`, `silent`, `near_miss`, and `resolvable`/`genuine` for non-`record`, value-type answers) | **OD-1, OD-2, OD-3**; confirmation of OD-7, OD-16 | T-U16–T-U21 | All 8 modes pass the toy fixtures; INV-D1–D13 implemented |
+| **K9** Defect transforms | M5 | `defects/transforms.py`, `defects/manifest.py` | K6, K8 | now, for the 6 modes not affected by OD-1/2/3 (`redundant`, `both_present`, `signalled`, `silent`, `near_miss`, and `resolvable`/`genuine` for non-`record`, value-type answers) | **OD-1, OD-2, OD-3** (decided; see §3.2; Stage 1 amendments not applied); confirmation of OD-7, OD-16 | T-U16–T-U21 | All 8 modes pass the toy fixtures; INV-D1–D13 implemented |
 | **K10** Variants and inventory | M5, M6 | Gen S8 and S9 in `cli.py`; `inventory/instances.py` (incl. `assert_reuse_declared`, sealing, dev/held-out gold partition) | K9 | now (inventory, sealing and reuse code on the toy build) | everything K9 requires; confirmation of OD-15 | T-U10; T-I8–T-I10, T-I15–T-I17 | 9 snapshots; 300 / 292 / 8; E_s = 196 each; 100 reuse groups; held-out sealed |
 | **K11** Validation and manifests | M6 | `validate/checks.py`, `ebr-validate`; manifests (Gen §5); `tests/leakage/` | K10 | now | everything K10 requires; confirmation of OD-17 | T-I1–T-I3, T-I5, T-I11–T-I14, T-I18, T-I19; T-L1–T-L4, T-L6, T-L7 (T-L5 per OD-17) | `validation_report.json` shows zero failures on toy and pilot |
 | **K12** Pilot build freeze | M1–M5 acceptance | `configs/m1/frozen_hashes.json`; `tests/fixtures/golden_hashes_<ver>.json`; short build report in `docs/` | K11 | only after K1–K11 are accepted | **OD-11** (needs network approval); owner sign-off on every OD | full suite | Golden and frozen hashes committed; the Plan M8-A audit can start |
@@ -67,17 +68,17 @@ No task is accepted on a default the owner has not confirmed. The OD classes are
 - **Accepted without any owner decision:** K1 only.
 - **Accepted once the non-blocking defaults are confirmed:** K2 and K4. Confirming the defaults is not a new decision.
 - **Can begin now, but acceptance waits for an owner-level decision:**
-  - K3 waits for OD-2.
-  - K5 waits for OD-4 and OD-2.
-  - K6 waits for OD-1, OD-3 and OD-4.
-  - K7–K11 wait for OD-1, OD-2 and OD-3 (transitively).
+  - K3 waited for OD-2, which is now decided (Reg D-3, scope A); confirmation of OD-7 and OD-9 remains in its acceptance column.
+  - K5 waits for OD-4 (not reviewed here); OD-2 is now decided.
+  - K6 waits for OD-4 (not reviewed here); OD-1 and OD-3 are now decided (Reg D-2; Reg OD-3 and D-7).
+  - K7–K11 waited (transitively) for OD-1, OD-2 and OD-3, which are now decided. Their acceptance still depends on the open items in the status update above.
 - **K12** waits for all of the above, plus OD-11.
 
 **Parallelism:**
 
 - K3 can proceed alongside K4 once K2 exists.
 - K9's unit-test fixtures can be written alongside K5–K7.
-- Work on K3, K5 and K6 that touches the `record` class, T6 `fatal` or derived-answer conflicts should be kept behind a parameter until OD-1, OD-2 and OD-3 are decided.
+- Work on K3, K5 and K6 that touches the `record` class, T6 `fatal` or derived-answer conflicts should be kept behind a parameter until OD-1, OD-2 and OD-3 are decided. *(OD-1 to OD-3 are now decided; whether to remove the parameter before the dependent Stage 1 amendments are applied is not decided here.)*
 
 ## 3. Open decisions
 
@@ -85,8 +86,8 @@ No task is accepted on a default the owner has not confirmed. The OD classes are
 
 | Class | Meaning | ODs |
 |---|---|---|
-| **A — owner decision required** | Every available option either changes something the committed protocol fixes, or fills a gap in a way that defines gold labels or visible corpus content. This package recommends at most; it does not decide. | **OD-1, OD-2, OD-3** |
-| **B — default supported by the committed protocol** | The committed documents support one reading without changing their meaning. The default is implemented unless the owner objects; explicit confirmation is still requested. | **OD-4**, OD-6, OD-7, OD-10 |
+| **A — owner decision required** | Every available option either changes something the committed protocol fixes, or fills a gap in a way that defines gold labels or visible corpus content. This package recommends at most; it does not decide. | **OD-1, OD-2, OD-3** (all decided by the owner; see §3.2) |
+| **B — default supported by the committed protocol** | The committed documents support one reading without changing their meaning. The default is implemented unless the owner objects; explicit confirmation is still requested. | OD-6 (partly resolved, §3.3), OD-7, OD-10 (OD-4 was moved out of this class: see its entry in §3.2) |
 | **C — implementation default** | It affects only file layout, names, schema mechanics or test scope, not benchmark meaning. Confirmation requested. | OD-5, OD-8, OD-9, OD-12, OD-13, OD-14, OD-15, OD-16, OD-17 |
 | **D — external action** | It needs something outside M1's boundaries. | OD-11 (network access for the name search) |
 
@@ -101,6 +102,8 @@ No task is accepted on a default the owner has not confirmed. The OD classes are
 ### 3.2 OD-1 to OD-4 in detail
 
 #### OD-1 — `missing / fatal` for T6 aggregation questions (2 targets) — **Class A**
+
+**Status (Register, checked 2026-11-04): RESOLVED by Reg D-2** (approved 2026-11-03; requires a Stage 1 amendment via D-1 and U-1). None of options L, G, H, D or R was chosen. D-2 adopts an **index-based** transformation: the generated T6 `fatal` slot is `R_k` only, no index-entry deletion is generated, and the counts stay 292 / 8 / 196. **Still open:** Stage 1 amendments A-3 and A-5 are not applied (Def says the A2 audit passes only once they are); D-6 and D-5 are unresolved. The analysis below is the historical option record.
 
 **Committed rules involved:**
 
@@ -129,6 +132,8 @@ No task is accepted on a default the owner has not confirmed. The OD classes are
 
 #### OD-2 — `conflicting / resolvable` for `record` facts (3 T6 targets) — **Class A**
 
+**Status (Register, checked 2026-11-04): RESOLVED by Reg D-3, scope A** (bundle B3, approved 2026-11-02): option (a). `incidents` and `deployments` rows carry `updated`; `ownership` rows stay undated and current-only; WM §3.12 holds the statement-date rule. **Still open:** the Stage 1 amendments (A-4 and the `updated` clause of A-1) are not applied; the dry-run checks R-10 and R-11 have not been run. OD-9 (class C, naming of `record`) is unchanged. The analysis below is the historical option record.
+
 **Committed rules involved:**
 
 - **Spec §5.1** `resolvable`: "Add an EU asserting a different value, in a source/date that the public precedence policy (§1.3) ranks *below* the current EU" → gold: answer with the policy-preferred value.
@@ -153,6 +158,8 @@ No task is accepted on a default the owner has not confirmed. The OD classes are
 
 #### OD-3 — gold values for genuine conflicts with derived answers (T5: 2 targets; T6: 4 targets) — **Class A**
 
+**Status (Register, checked 2026-11-04): RESOLVED by Reg OD-3 and D-7** (bundle B4, approved 2026-11-03): option (i), answer-level derived `gold_values`, with answer-changing eligibility and strict paired side coverage; D-7 option (a). **Still open:** A-8, A-9 and A-10 are proposed and NOT APPLIED; the stale-supported definition for non-final-hop resolvable conflicts stays open; OD-7 is recorded as an explicit B4 dependency; the per-side alias record has no name yet (WM §3.8). The analysis below is the historical option record.
+
 **Committed rules involved:**
 
 - **Spec §6.1:** `gold_values` is "one value except for conflicts".
@@ -174,7 +181,7 @@ No task is accepted on a default the owner has not confirmed. The OD classes are
 
 **Approval needed:** yes, explicit.
 
-#### OD-4 — does the clean corpus contain superseded values for a question's anchor facts? — **Class B**
+#### OD-4 — does the clean corpus contain superseded values for a question's anchor facts? — **needs explicit confirmation** (moved out of class B on 2026-10-29)
 
 **Committed rules involved:**
 
@@ -194,14 +201,14 @@ No task is accepted on a default the owner has not confirmed. The OD classes are
 
 **Consequence to note:** clean T4 instances then have the same evidence structure as T1. T4 differs in phrasing ("current …") and in eligibility for the outdated modes.
 
-**Approval needed:** confirmation requested; not an owner-level change.
+**Approval needed:** explicit confirmation. Default (a) excludes past-value temporal questions such as Stage 0 §11.4's "What was the rate limit before the March change?", which narrows T4 to current-value questions. See [M1-OWNER-DECISION-EXAMPLES §4](M1-OWNER-DECISION-EXAMPLES.md).
 
 ### 3.3 Other open decisions
 
 | ID | Class | Question | Default | Affects |
 |---|---|---|---|---|
 | **OD-5** | C | **Composite statements** (Spec §2.3 q031 A2) versus Spec §2.1 "one EU states one fact" → model shortcuts as `derived` facts; counterfact ID `<fact>x.s<seed>` (OD-5a) | as stated | K2 |
-| **OD-6** | B | Confirm the **exclusivity strengthening** (DM-4); "keep their clean gold" = the fields `gold_response_type`, `gold_values`, `required_evidence`, `conflict_evidence`, `corpus_answerable` unchanged. It is stronger than Spec §5.3 disjointness and is required for X6 = 0. It constrains question sampling only. | as stated | K7, K9 |
+| **OD-6** | B | Confirm the **exclusivity strengthening** (DM-4); "keep their clean gold" = the fields `gold_response_type`, `gold_values`, `required_evidence`, `conflict_evidence`, `corpus_answerable` unchanged. It is stronger than Spec §5.3 disjointness and is required for X6 = 0. It constrains question sampling only. **Status (Register, checked 2026-11-04): partly resolved.** For whole-row operations it is resolved by Reg RR-1 (approved 2026-11-04): reservation stays fact-level and collateral facts are isolated by I-1 recomputation. The non-target invariance fields are those of Reg I-1 (approved via B2), which also include `count_spec` status, value and keys, so the five-field list above is incomplete. The exclusivity strengthening for text-fact operations is as in Def §2.2 and is not separately recorded as approved. S5 D3 stays open. | as stated | K7, K9 |
 | **OD-7** | B | `api_behaviour` anchors are not genuine-eligible; rule 2 is read as "only the latest-version spec is authoritative" | as stated | K3, K7 |
 | **OD-8** | C | Add `signal` to the EU role enum | add | K2 |
 | **OD-9** | C | Name the authority class of incidents and deployments `record`. The name only; its precedence is OD-2. | `record` | K2, K3 |
@@ -214,7 +221,7 @@ No task is accepted on a default the owner has not confirmed. The OD classes are
 | **OD-16** | C | `fatal` removes a document when it has no `eu`/`signal` block left | as stated | K9 |
 | **OD-17** | C | T-L5 (needs numpy) deferred to Plan M6, but mandatory before M10 | defer | K11 |
 
-**Owner decisions required before the dependent tasks can be accepted:** OD-1, OD-2, OD-3 (class A) and OD-11 (class D, for K12 only). OD-4 and the class B/C items proceed on their defaults unless the owner objects.
+**Owner decisions required before the dependent tasks can be accepted:** OD-1, OD-2, OD-3 (class A) are now decided (§3.2), so only OD-11 (class D, for K12 only) remains from this list; the open items in the status update above still apply. OD-4 needs explicit confirmation of the T4 narrowing. The class B/C items proceed on their defaults unless the owner objects.
 
 ## 4. Requirements traceability
 
@@ -231,7 +238,7 @@ No task is accepted on a default the owner has not confirmed. The OD classes are
 | R9 | Two defect seeds 11 and 23 | Spec §8.4 | `DefectManifest.defect_seed` | S7 per seed | INV-D12 | T-I3, T-I18 |
 | R10 | Assignment shared across seeds, governed by `assignment_seed` = 4001 | Spec §5.2, §8.4 | `assignment.json`; `assignment_sha256` in manifests | `defects.assign` (no defect seed input) | INV-D10 | T-I10 |
 | R11 | Defect seed controls only the realisation | Spec §5.2, §8.4 | stream keys `defect/<mode>/<q>/*` | `defects.transforms` | INV-D10 | T-I3 |
-| R12 | Target modified facts disjoint (covering both seeds) | Spec §5.3 | `candidate_fact_ids` | `cand()` from clean only | INV-D11, INV-Q5 | T-I11 |
+| R12 | Target modified facts disjoint (covering both seeds) | Spec §5.3 | `candidate_fact_ids` | `cand()` from clean only | INV-D11 (a static necessary check), INV-Q5 (text-fact exclusivity); for whole-row operations, non-target isolation is I-1 recomputation (Reg RR-1) and sufficiency for Spec §5.3 waits on S5 D3 | T-I11 |
 | R13 | Non-target gold unchanged; side effects = 0 | Spec §5.3, X6 | gold fields (OD-6) | `gold.compute` for all 100 per variant | Def §4 | T-I12 |
 | R14 | Gold recomputed for all questions per variant | Spec §5.1, §5.3 | `gold_<snapshot>.jsonl` | S8 | — | T-I12, T-I13 |
 | R15 | Gold behaviour table (answer / abstain / conflict / diagnostic) | Spec §6.2, D7 | `gold_response_type` | `gold.compute` | INV-D7 | T-U11, T-I16 |
@@ -325,5 +332,5 @@ This was a review of the five M1 documents against each other and against the co
 **Readiness:**
 
 - The package is **ready for owner review**.
-- It is **not ready for full implementation acceptance** until the class-A decisions OD-1, OD-2 and OD-3 are made.
+- It is **not ready for full implementation acceptance** until the class-A decisions OD-1, OD-2 and OD-3 are made. *(Status 2026-11-04: OD-1, OD-2 and OD-3 are now decided; readiness still depends on the open items in the status update at the top.)*
 - K1 can be accepted without decisions, and K2–K11 can begin on parametrised defaults.

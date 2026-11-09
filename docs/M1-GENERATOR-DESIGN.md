@@ -28,12 +28,12 @@ Each stage is a pure function `stage(inputs, config_section, seed) → artifacts
 | S2 | Render plan (clean) | `world_seed` (streams `render/*`) | `world.json`, render pools `configs/m1/pools/*.json` | `render_plan_clean.json` |
 | S3 | Render text and chunk (clean) | none (deterministic) | `render_plan_clean.json`, `id_salt` | `data/public/<clean_id>/documents.jsonl`, `chunks.jsonl`, `policy.md`; hidden `eu_sidecar_clean.jsonl`, `chunk_map_clean.jsonl` |
 | S4 | Questions and clean gold | `question_seed` = 2001 | world, clean plan, sidecar, chunks | `questions.json`, `build/gold_clean.jsonl` (all 100 questions), `question_report.json` (filter rejections per type) |
-| S5 | Defect assignment | `assignment_seed` = 4001 | `questions.json` (eligibility), Spec §5.2 table (config) | `assignment.json` |
+| S5 | Defect assignment | `assignment_seed` = 4001 | `questions.json` (eligibility), Spec §5.2 table (config) | `assignment.json` (exactly the 100 rows of WM §3.9), `assignment_trace.json` (accepted attempt index and rejected-attempt trace, §3.4; Reg C-3) |
 | S6 | Split | `split_seed` = 3001 | `questions.json`, `assignment.json` | `splits.json` |
 | S7 | Defect variants | `defect_seed` ∈ {11, 23}, one run per seed | **clean** world, plan, sidecar; `questions.json`; `assignment.json` | per (type, seed): `render_plan_<variant>.json`, `defect_manifest_<variant>.json` |
 | S8 | Render, chunk and gold per variant | none (deterministic) | each variant plan; `id_salt`; questions; manifest | per variant: public `documents.jsonl`, `chunks.jsonl`; hidden `eu_sidecar_<v>.jsonl`, `chunk_map_<v>.jsonl`, `build/gold_<v>.jsonl` (all 100 questions; **split-independent**) |
 | S9 | Inventory and split partition | none (deterministic) | questions, assignment, splits, all `build/` gold, `id_salt` | `instances.json`, `evaluation_sets.json`, `reuse_declarations.json`; gold copies partitioned into `dev/` and `heldout/` (§2.2); public dev question files and sealed held-out files (§2.2) |
-| S10 | Validation and manifests | none | everything | `validation_report.json`; `artifact_manifest.json` per directory; `build_manifest.json` (top level) |
+| S10 | Validation and manifests | none | everything | `validation_report.json`; `artifact_manifest.json` per hidden directory; for each of the 9 public snapshot directories, the hidden `snapshot_manifest_<snapshot_key>.json` (§5.2); `build_manifest.json` (top level) |
 
 ### 2.1 Stage dependencies and what may change
 
@@ -146,7 +146,10 @@ Some stages must satisfy constraints: question counts, the service-spread rule, 
    - Cells of the Spec §5.2 table are filled in a fixed order: diagnostic and most constrained first, then by ascending number of eligible questions.
    - Each cell draws from its eligible, unassigned questions in the order of `assign/<qtype>/<mode>/attempt-0`.
    - If a later cell becomes infeasible, the whole assignment restarts with `attempt-1`, and so on up to `attempt-99`. Then it fails.
-   - The attempt index used is recorded in `assignment.json`.
+   - The accepted attempt index and the rejected-attempt trace are recorded in the separate S5 output `assignment_trace.json` (Reg C-3), not in `assignment.json`. `assignment.json` stays exactly the 100 rows of WM §3.9, so `assignment_sha256` does not depend on the attempt index or the trace.
+   - `assignment_trace.json` holds `accepted_attempt` and `rejected_attempts` (an ordered list of `{attempt, reason}`; with the S5 rules above the only reason is `cell_infeasible`). Further per-attempt detail, and any further reason, await S5 acceptance-boundary decisions that are not recorded in the owner register.
+   - If S5 fails (attempt-99 exhausted), §7 applies: neither `assignment.json` nor `assignment_trace.json` is written.
+   - **Unresolved (Reg C-3 items 4–5):** whether adding this record type bumps `schema_version`, and whether the added output file bumps `generator_version` (§6).
    - This is a retry inside a declared stream family, so it is reproducible. It is not silent re-seeding.
 3. **Split (S6):** largest-remainder allocation (§3.6). No retries are needed.
 
@@ -160,8 +163,8 @@ The assignment can succeed only if enough questions of each type are eligible fo
 | T2 | 4 missing (2 + 2); 2 history; 2 near-miss; 2 resolvable; 2 genuine |
 | T3 | 7 missing (4 + 3); 5 history; 2 near-miss; 3 resolvable; 3 genuine |
 | T4 | 3 missing (2 + 1); 11 history (all T4 anchors have history by type definition); 0 irrelevant; 0 conflict |
-| T5 | 3 missing; 3 history; 2 near-miss; 2 resolvable; 2 genuine — **OD-3** |
-| T6 | 3 missing (2 fatal, 1 redundant) — **OD-1**; 2 near-miss; 3 resolvable — **OD-2**; 4 genuine — **OD-3** |
+| T5 | 3 missing; 3 history; 2 near-miss; 2 resolvable; 2 genuine — **OD-3** (decided: Reg OD-3 and D-7) |
+| T6 | 3 missing (2 fatal, 1 redundant) — **OD-1** (decided: Reg D-2, index-based `fatal`); 2 near-miss; 3 resolvable — **OD-2** (decided: Reg D-3, scope A); 4 genuine — **OD-3** (decided: Reg OD-3 and D-7). The dependent Stage 1 amendments are not applied |
 | T7 | 15 near-miss (F4) |
 
 A single question can be eligible for several modes. The quotas are **necessary** conditions. Sufficiency is established by the S5 assignment itself, which fails loudly if infeasible.
@@ -215,7 +218,9 @@ The **normalised** config (canonical JSON of the parsed object) is what gets has
 
 ### 5.2 Directory manifest
 
-`artifact_manifest.json` (WM §3.11) lists each file's SHA-256, byte length and record count, plus `inputs` (the SHA-256 of every input artifact).
+`artifact_manifest.json` (WM §3.11) is written for hidden directories. It lists each file's SHA-256, byte length and record count, plus `inputs` (the SHA-256 of every input artifact).
+
+Public snapshot directories hold only the Spec §8.2 files and contain no manifest. For each of them, S10 writes the hidden `data/hidden/snapshot_manifest_<snapshot_key>.json`, with the fields of WM §3.11, listing every file of that public directory (`documents.jsonl`, `chunks.jsonl`, `policy.md` and the dev question file written at S9). The file name is not fixed by Reg C-2. The snapshot manifest is not an input of the snapshot's identity (§5.4).
 
 ### 5.3 Build manifest
 
@@ -227,9 +232,15 @@ The **normalised** config (canonical JSON of the parsed object) is what gets has
 - `heldout_commitment` (§2.2);
 - `build_sha256` = SHA-256 of the canonical manifest without this field.
 
-### 5.4 Snapshot ID
+### 5.4 Snapshot identity (Reg C-2)
 
-`snapshot_id` = the first 16 hex characters of the SHA-256 of the snapshot's **public** `artifact_manifest.json` (documents and chunks; dev questions excluded, so the ID does not depend on the split). The 9 snapshot IDs are all distinct (T-I5).
+Each snapshot has an internal `snapshot_key` (`clean`, `C_missing@s11`, …; WM §2). Three values are derived, in this order:
+
+1. `snapshot_content` = the canonical JSON (§4.1) of the object with two members: `snapshot_key`, and `files`, a list of `{path, sha256}` for `chunks.jsonl` and `documents.jsonl` in path order. `sha256` is the SHA-256 of the file's bytes (§5.1).
+2. `snapshot_hash` = the SHA-256 of the UTF-8 bytes of `snapshot_content`. (The Spec's run manifest has a `snapshot_hash` field in the form `sha256:<hex>`; the Spec does not define it.)
+3. `snapshot_id` = the first 16 hex characters of `snapshot_hash`.
+
+No other value is an input: not `generator_version`, `config_sha256`, `seeds`, `inputs`, `python_impl_version`, the dev or held-out question files, `policy.md`, or any hidden artifact. The ID therefore depends only on the `snapshot_key` and the bytes of `documents.jsonl` and `chunks.jsonl` (and so not on the split). Identical bytes regenerated under another `generator_version` keep the same ID. Including the `snapshot_key` keeps the 9 IDs distinct (T-I5), even if two seeds realise identical documents.
 
 ### 5.5 Frozen hashes in git
 

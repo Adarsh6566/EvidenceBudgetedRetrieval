@@ -47,6 +47,8 @@ There is **no "modify" op**. A change is always a remove plus an add, so the man
  "stream_keys": ["defect/genuine/q031/choice", "defect/genuine/q031/host", "defect/genuine/q031/value", "defect/genuine/q031/render"]}
 ```
 
+For a record counter-row, the drawn order of the two rows with the same key is also recorded in this manifest (Reg B1, approved 2026-11-03). The field name is not specified.
+
 ### 1.4 Independence of targets
 
 - Each target's ops are computed from the **clean** plan, the clean sidecar and the world, using only that target's streams (Gen §3.3).
@@ -58,16 +60,17 @@ There is **no "modify" op**. A change is always a remove plus an add, so the man
 
 ### 2.1 Anchor and reserved facts
 
-- Every T1–T6 question has ≥ 1 **anchor fact**: the final-hop fact whose value is the answer, or each compared fact for T5, or each counted row for T6.
+- Every T1–T6 question has ≥ 1 **anchor fact**: the final-hop fact whose value is the answer, or each compared fact for T5, or, for T6, the fact (k, f) of each listed key k, where f is the single filtered non-partition field (Reg RR-2). The index entry fills `I_π`, and partition membership comes from the index, not from row facts.
 - Its **reserved facts** are its anchors plus every `derived` fact whose `derived_from` includes an anchor (WM §3.2, OD-5).
 - The question sampler is **required** to make reserved facts **exclusive** (WM INV-Q5; to be tested by T-I6/T-I11): no other question's required evidence, in any alternative, contains a fact reserved by this question.
+- `reserved_fact_ids`, anchor facts and `cand(q, mode)` are **fact-level** (Reg RR-1). For a defect that removes or contests a whole record row, the target slot facts must be in `cand(q, mode)`. The other facts bound in that row's `field_bindings` (collateral facts) need not be in `cand` or in `reserved_fact_ids`. I-1 recomputation (Reg §16) must establish, for every non-target question, that every isolation field equals clean (§4). No row-level reservation unit is introduced. I-2, I-5 and PC-4 remain unapproved.
 
 ### 2.2 Why exclusivity, and how it relates to the committed rule
 
 - **Committed rule (Spec §5.3).** Targets within one variant are chosen so that their modified facts are disjoint. After injection, non-target questions must keep their clean gold, and any side effect fails the run (X6).
 - **The gap.** Disjointness among targets is not enough for zero side effects. If target q's modified fact is also required by a *non-target* question, that question's gold changes.
-- **This design.** It enforces the stronger property that every fact a defect may remove or contest is exclusive to its question. That implies the committed disjointness rule for every variant and every seed.
-- **Candidate sets are fixed before any seed is used.** Candidate facts are determined from the clean artifacts alone, before the assignment and without any defect seed. So, by this design argument, disjointness holds for *whatever* the seed later chooses, which is what Spec §5.3 means by "the check covers both seeds". This is a design requirement, not a verified result: T-I11 will test it once implemented. (OD-6 asks for confirmation of this strengthening.)
+- **This design.** It enforces the stronger property that every target-slot fact a defect removes or contests is exclusive to its question (INV-Q5, fact-level). This applies to the target-slot facts and to operations on text facts. Collateral facts removed with a whole row (the other facts bound in that row's `field_bindings`) need not be reserved (Reg RR-1); I-1 recomputation provides non-target isolation for them. For operations on text facts, that implies the committed disjointness rule for every variant and every seed. For whole-row operations it does not: see INV-D11 and I-1 (Reg RR-1). Whether INV-D11 is sufficient for Spec §5.3 disjointness of modified facts in whole-row operations waits on the S5 comparison-unit decision (D3), which is not decided.
+- **Candidate sets are fixed before any seed is used.** Candidate facts are determined from the clean artifacts alone, before the assignment and without any defect seed. So, by this design argument (for text-fact operations; see above), disjointness holds for *whatever* the seed later chooses, which is what Spec §5.3 means by "the check covers both seeds". This is a design requirement, not a verified result: T-I11 will test it once implemented. (OD-6: for whole-row operations, resolved by Reg RR-1; see §7.)
 
 ### 2.3 Candidate sets and eligibility predicates
 
@@ -75,8 +78,8 @@ There is **no "modify" op**. A change is always a remove plus an add, so the man
 
 | Mode | `cand(q, mode)` | Extra precondition |
 |---|---|---|
-| missing / `fatal` | reserved slots of q's clean E\* (slots whose fact is reserved) | a set of reserved slots exists that hits **every** alternative (a "hitting set"). T6: **OD-1** |
-| missing / `redundant` | reserved EUs whose removal leaves ≥ 1 complete alternative | either an alternative whose reserved slot can be removed while another alternative stays complete, or a reserved slot with ≥ 2 EUs |
+| missing / `fatal` | reserved slots of q's clean E\* (slots whose fact is reserved) | a set of reserved slots exists that hits **every** alternative (a "hitting set"). T6: the slot `R_k` of each listed key, whose `cand` fact is (k, f) for the single filtered non-partition field (Reg D-2, RR-2) |
+| missing / `redundant` | the facts f ∈ `reserved_fact_ids` for which some admissible removal set U exists (see the precondition). `cand` is a set of facts, as everywhere in this section (Reg RR-1); the removal sets U are EU-level and are chosen in §3.2. An EU is not itself "reserved" | Let slot(f) be the slot-eligible EUs that state f's current value in the presented corpus (Spec §2.3), and E\*(−U) be q's clean E\* with every EU of U removed from every slot it belongs to (for a `record_row` EU, the slot of each non-counterfact fact in its `field_bindings`, Reg RR-3A). U is **admissible** for f iff U is a non-empty subset of slot(f) and E\*(−U) contains a complete alternative. U = slot(f) is realisation (a) (another alternative must stay complete). A proper non-empty subset of a slot with ≥ 2 EUs is realisation (b). The question is eligible iff `cand` is non-empty |
 | outdated / `both_present` | reserved anchors with history (`supersedes` ≠ null) | a superseded link exists |
 | outdated / `outdated_only_signalled` | same | additionally, a non-authoritative source exists that can host a signal statement (issues or meetings) |
 | outdated / `outdated_only_silent` | same | — |
@@ -95,12 +98,12 @@ In this section:
 ### 3.1 Missing — `fatal` → gold `abstain`
 
 1. Choose a minimal hitting set H of reserved slots over all alternatives. Minimal sets are enumerated in canonical order, and one is chosen with `defect/fatal/<q>/choice`. This is the Spec's "choose the slot seeded".
-2. For every fact in H, emit `remove_block` for **every** block that states that fact anywhere in the corpus. That covers all its EUs, current and restatement, not only those listed in E\*. Otherwise an unlisted restatement would survive (Spec §7.2 A4; X5).
+2. For every fact in H, emit `remove_block` for **every** block that states that fact anywhere in the corpus. That covers all its EUs, current and restatement, not only those listed in E\*. Otherwise an unlisted restatement would survive (Spec §7.2 A4; X5). A `record_row` block states every fact in its `field_bindings` (Reg U-2) and is removed whole.
 3. Emit `remove_document` for any touched document left with no `eu` or `signal` block (OD-16).
 
 | May change | Must not change |
 |---|---|
-| blocks stating facts in H; documents emptied by step 3 | every other block and document; `world.json`; other questions' gold |
+| blocks stating facts in H (a record row is removed whole, so the other facts in its `field_bindings` also cease to be stated); documents emptied by step 3 | every other block and document; `world.json`; other questions' gold |
 
 **Validation:**
 
@@ -109,14 +112,15 @@ In this section:
 - Expected gold = `abstain`.
 - X5 (coverage > 0 on a fatal instance is a bug) should hold by design, because no complete alternative survives. It is still checked: T-U16 now, Spec §15 X5 at pilot time.
 
-**T6 aggregation (OD-1, class A, blocking for 2 T6 targets).** For a count question, removing a counted row leaves a *different count* in the presented corpus. Nothing reveals the gap, so a Spec §7.2 A2 auditor would reach "answer n − 1" rather than the committed gold `abstain`. The literal realisation is therefore predicted to fail the committed audit. The options and their effects are in [M1-TASKS-AND-TRACEABILITY §3.2](M1-TASKS-AND-TRACEABILITY.md). This design does not pick one.
+**T6 aggregation (OD-1; resolved by Reg D-2, approved 2026-11-03).** Without an index, removing a counted row would leave a *different count* in the presented corpus, and a Spec §7.2 A2 auditor would reach "answer n − 1" rather than `abstain`. Under D-2 the only generated T6 `fatal` slot is `R_k`: the seed picks a listed key k (qualifying or not), and the transform removes k's row EU and every admissible text statement of the filtered field (Reg B1; "admissible text statement" is defined in `docs/M1-B1-OWNER-DECISION-REVIEW.md` §12.1). The index entry stays, so the count cannot be determined and the gold is `abstain`. Index-entry deletion is not generated. The A2 audit passes only once the proposed Reg A-3 and A-5 are applied, and they are not applied.
 
 ### 3.2 Missing — `redundant` → gold `answer`
 
 Two realisations; the seeded choice uses `defect/redundant/<q>/choice` among the applicable ones:
 
-- **(a) Remove an alternative.** Remove all EUs of one reserved slot of one alternative. At least one *other* alternative stays complete.
-- **(b) Thin a slot.** Remove a proper, non-empty subset of a reserved multi-EU slot's EUs.
+- **(a) Remove an alternative.** For a fact f ∈ `cand(q, redundant)`, remove U = slot(f), each EU with all its slot memberships (for a `record_row` EU, the slot of each non-counterfact fact in its `field_bindings`, Reg RR-3A). At least one *other* alternative stays complete after these removals.
+- **(b) Thin a slot.** For a fact f ∈ `cand(q, redundant)` with ≥ 2 EUs in slot(f), remove a proper, non-empty subset U of slot(f), each EU with all its slot memberships, so that E\*(−U) still contains a complete alternative.
+- `cand` is a set of facts (⊆ `reserved_fact_ids`); U is an EU-level removal set chosen here, and neither the EUs of U nor any row is itself reserved (Reg RR-1). No row-level reservation rule is introduced. Collateral slots that lose an EU through its other memberships are not part of `cand`; I-1 recomputation covers the effect on other questions (Reg RR-1). Which rows are slot-eligible members is left to the wider update (K-10; Reg RR-3B).
 
 | May change | Must not change |
 |---|---|
@@ -172,7 +176,7 @@ D(q) is ranked by a deterministic lexical-closeness score: token overlap between
 
 - Walk D(q) in the order of a `defect/near_miss/<q>/choice` permutation of those top `M`.
 - Accept a distractor iff adding its block leaves **every** question's clean gold unchanged (side-effect screening, computed on clean plus this one block). Stop at 3.
-- **Host:** an existing clean document `about` the distractor's subject, in a source where such facts are rendered; otherwise `add_document`.
+- **Host:** an existing clean document `about` the distractor's subject, in a source where such facts are rendered; otherwise `add_document`. A near_miss adds text EUs only; it never adds a `db` row (Reg D-3 item 5, B3-U4).
 - **For T7:** the near-miss is the target entity's defined sibling attribute, or the missing attribute defined for a sibling entity (Spec F4: "tempting").
 
 | May change | Must not change |
@@ -200,9 +204,9 @@ D(q) is ranked by a deterministic lexical-closeness score: token overlap between
 | `policy` | P1: a `meetings` turn **without** `effective_immediately` | rule 3 |
 | `org`, stated in `db` (`owner_team`, `lead`, `person.team`) | P1: a `docs` page or a `meetings` turn | rule 4 |
 | `org`, not stated in `db` (`tier`, `region`, `oncall_rotation`, `role`) | P2 only: an earlier-dated `docs` page | rule 1. Rule 4 covers only "ownership, leads" (Spec §1.3), so these facts have no authoritative source. |
-| `record` | **OD-2 (class A):** rows have no statement date, so neither P1 nor P2 exists as committed. Option (a): an `updated` column makes P2 possible inside `db`. | rule 1, only if OD-2 (a) is approved |
+| `record` | P2 inside `db` (OD-2; resolved by Reg D-3, scope A, approved 2026-11-02): a counter-row `record_row` EU with the same `record_key` and a strictly earlier `updated` in [L, `updated_true` − 1 day], where L is max(`opened`, `closed` if present) for an incident or `date` for a deployment, computed with the counter-row's own field values. It contests exactly one business field, never a partition-key field (Reg D-4, I-3 first clause), and binds every other field as the true row does (WM §3.4.2). | rule 1 |
 
-**Validation:** resolve() over `f`'s chain in the variant returns the current value; the cf EU has role `conflict`; gold = `answer` with the current value; the cf EU is **not** in `required_evidence`, and `conflict_evidence` is null.
+**Validation:** resolve() over `f`'s chain in the variant returns the current value; the cf EU (for a record, the counter-row EU) has role `conflict`; gold = `answer` with the current value; the cf EU is **not** in `required_evidence`, and `conflict_evidence` is null.
 
 ### 3.6 Conflicting — `genuine` → gold `answer_with_conflict`
 
@@ -213,15 +217,15 @@ D(q) is ranked by a deterministic lexical-closeness score: token overlap between
 | `policy` | a second `docs` `policy_page` (via `add_document`) whose `visible_date` is the same **month** as the page holding `cur(f)`, stating `v′`. Neither page references the other. Spec §5.1: "same Last updated month, both policy pages, neither referencing the other." The page holding `cur(f)` must have month precision, which is true for all policy pages (WM §3.3). |
 | `org`, stated in `db` | a duplicate row in the `db` ownership table for the same (subject, attribute), stating `v′`. Same table, no row dates, so equal. |
 | `org`, not stated in `db` | a statement in a non-authoritative source that holds no `cur(f)` EU (e.g. a `meetings` turn when `cur(f)` is only in `docs`). Two sources with different values and no authoritative source → rule 5. |
-| `record` | a duplicate incident or deployment row with the same key, stating `v′`. Spec §5.2: "the same incident key with two severities". If OD-2 (a) is approved, both rows carry the **same** `updated` value. |
+| `record` | a counter-row `record_row` EU with the same `record_key` as the true row and the **same** `updated` value (Reg D-3, scope A, approved), contesting exactly one business field, never a partition-key field (Reg D-4, I-3 first clause). Spec §5.2: "the same incident key with two severities". |
 | `api_behaviour` | **Not eligible (OD-7).** A tie would need two latest-version spec statements of the same field, which is implausible as a document. |
 
 **Gold** (Spec §6.1, §6.2):
 
-- `gold_values` = [current value, `v′`], in canonical value order.
+- `gold_values` = [current value, `v′`], in canonical value order, for value-type answers. For derived answers (T5 comparison, T6 count), `gold_values` is the answer under each side (Reg OD-3, approved 2026-11-03). Worked examples: [M1-OWNER-DECISION-EXAMPLES §3](M1-OWNER-DECISION-EXAMPLES.md), including the counterexample where a conflict does not change the answer.
 - `conflict_evidence` = [slot of the surviving authoritative `cur(f)` EUs, slot of the cf EU].
 - `required_evidence` = the **presented-corpus** E\* (Spec §6.1). The conflict sides are kept separately in `conflict_evidence`. Spec §9.1 appends the conflict slots to every alternative **at scoring time**, so the gold record does not duplicate them.
-- **For T5 comparisons and T6 counts, the meaning of "both values" is OD-3.** Conflicting row severities mean two possible counts. A conflicting retention value means possibly two comparison outcomes, or the same one.
+- **For T5 comparisons and T6 counts (Reg OD-3 and D-7, approved 2026-11-03):** the gold is the answer under each side. A conflict qualifies only if F1 holds on both sides and the two answers differ. Side coverage is strict and paired, with per-side aliases (Reg OD-3 item 3b).
 
 **Validation:** resolve() returns `tie`; gold = `answer_with_conflict`; both sides are present as EUs; no other chain is affected.
 
@@ -244,7 +248,7 @@ D(q) is ranked by a deterministic lexical-closeness score: token overlap between
 
 **Per-target expectation.** The manifest's `expected_gold_response_type` must equal the computed type: `fatal` → abstain; `redundant` → answer; `both_present` → answer; `signalled` → abstain; `silent` → diagnostic; `near_miss` → clean type; `resolvable` → answer; `genuine` → answer_with_conflict. A mismatch is a transform bug (INV-D7).
 
-**Non-target invariance (Spec §5.3, X6).** For every non-target question in a variant, the gold fields `gold_response_type`, `gold_values`, `required_evidence`, `conflict_evidence` and `corpus_answerable` must be **identical** to clean. `computed_from` hashes and EU spans may differ. This is the exact meaning of "keep their clean gold" adopted here (**OD-6**).
+**Non-target invariance (Spec §5.3, X6).** For every non-target question in a variant, the gold fields `gold_response_type`, `gold_values`, `required_evidence`, `conflict_evidence`, `corpus_answerable` and, for count questions, `count_spec` (status, value and keys; Reg I-1, approved) must be **identical** to clean. `computed_from` hashes and EU spans may differ. This is the exact meaning of "keep their clean gold" adopted here (**OD-6**; for whole-row operations, resolved by Reg RR-1, with the invariance fields fixed by Reg I-1; see §7).
 
 ## 5. Telling intentional defects from accidental corruption
 
@@ -264,7 +268,7 @@ These are design requirements, not verified properties (Validation §0.1).
 
 | ID | Invariant |
 |---|---|
-| INV-D1 | Every removed or contested fact is in `cand(q, mode)` for its target; every `cand` set ⊆ q's reserved facts (except near-miss, whose distractors are never anyone's required or reserved fact) |
+| INV-D1 | Every fact in a slot that the operation targets (the slot(s) it removes, thins or contests) is in `cand(q, mode)` for its target; every `cand` set ⊆ q's reserved facts (except near-miss, whose distractors are never anyone's required or reserved fact). Collateral facts removed with a whole row, including those of slots that lose an EU only through its other memberships, are not targeted, are not required to be in `cand`, and are not thereby reserved; I-1 recomputation must show that every isolation field of every non-target equals clean (Reg RR-1) |
 | INV-D2 | Injected documents and blocks come only from the clean template catalogue; `origin` and `injected_by` are set |
 | INV-D3 | Closed-world delta: plan diff = manifest ops; untouched documents and their chunks are byte-identical to clean |
 | INV-D4 | Every op is realised in the rendered variant |
@@ -274,7 +278,7 @@ These are design requirements, not verified properties (Validation §0.1).
 | INV-D8 | Upstream artifacts are unchanged by S7 and S8 |
 | INV-D9 | Signal text contains no rendering of any value in the target chain except `f′` |
 | INV-D10 | **Assignment shared across seeds:** `assignment_sha256` is identical in all 8 variant manifests; the targets of `C_<type>@s11` and `C_<type>@s23` are the same 25 base questions, with the same modes |
-| INV-D11 | **Target disjointness:** within each variant, the targets' `cand` sets are pairwise disjoint (implied by INV-Q5; checked directly as well) |
+| INV-D11 | **Target disjointness:** within each variant, the targets' `cand` sets are pairwise disjoint. This is a static necessary condition, checked directly. It does not by itself establish Spec §5.3 disjointness of modified facts for whole-row operations; its sufficiency waits on the S5 comparison-unit decision (D3, not decided). Reg RR-1 does not approve D3 |
 | INV-D12 | **No cross-variant dependence:** building the seed-23 variants alone yields byte-identical artifacts to building them after seed 11 (Gen §2.1) |
 | INV-D13 | Per-variant counts: 25 targets; the mode counts equal the Spec §5.2 column for that type |
 
@@ -282,12 +286,12 @@ These are design requirements, not verified properties (Validation §0.1).
 
 These are cross-referenced in [M1-TASKS-AND-TRACEABILITY.md §3](M1-TASKS-AND-TRACEABILITY.md):
 
-- **OD-1** (class A) T6 `fatal` realisation; the literal reading is predicted to fail Spec §7.2 A2 (blocking for 2 targets)
-- **OD-2** (class A) / **OD-9** (class C) `record` precedence (blocking for 3 T6 `resolvable` targets and any `record`-class anchors elsewhere)
-- **OD-3** (class A) gold values for T5/T6 genuine conflicts
+- **OD-1** (class A) T6 `fatal` realisation: **resolved by Reg D-2** (approved 2026-11-03)
+- **OD-2** (class A) `record` precedence: **resolved by Reg D-3, scope A** (approved 2026-11-02). **OD-9** (class C) is unchanged.
+- **OD-3** (class A) gold values for T5/T6 genuine conflicts: **resolved by Reg OD-3 and D-7** (approved 2026-11-03)
 - **OD-4** clean rendering of superseded values for anchors
 - **OD-5** composite statements, i.e. derived facts
-- **OD-6** exclusivity strengthening and the non-target invariance fields
+- **OD-6** exclusivity strengthening and the non-target invariance fields: for whole-row operations, **resolved by Reg RR-1** (approved 2026-11-04: fact-level reservation, collateral isolation by I-1); the invariance fields are Reg I-1 (approved). The strengthening for text-fact operations is as in §2.2. S5 D3 stays open.
 - **OD-7** `api_behaviour` genuine-conflict eligibility, and the rule-2 reading
 - **OD-8** `signal` role
 - **OD-16** what counts as an "empty" document
