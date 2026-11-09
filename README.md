@@ -2,9 +2,27 @@
 
 A research project on retrieval systems that decide, under a cost and latency budget, when to retrieve more evidence, when they have enough to answer, and when to abstain.
 
-**Current stage: Stage 1 (experimental design and pilot specification).** Design documents only; no code yet.
+**Current state:** the design (Stages 0–1) is complete; a deterministic benchmark generator, five retrieval policies and an experiment runner are implemented (`code/ebr`); an LLM reader/analyser layer runs against a **local** model through Ollama (`code/ebr_live`); and a small local application (FastAPI backend + React UI) demonstrates the system end to end. The central research hypothesis is **not yet proven**; see [docs/FINAL-SUMMARY.md](docs/FINAL-SUMMARY.md).
+
+## Try it (local, no cloud, no paid API)
+
+Needs Python 3.11+, Node 20+, and [Ollama](https://ollama.com) with `qwen3:8b` already pulled. Full instructions and expected output: **[docs/DEMO.md](docs/DEMO.md)**.
+
+```bash
+python -m venv .venv
+.venv/Scripts/python -m pip install -r requirements-dev.txt -r requirements-api.txt
+cd frontend && npm install && cd ..
+.venv/Scripts/python demo/final_demo.py          # scripted demo on a fresh database (about a minute)
+```
+
+Web UI: `.venv/Scripts/python demo/final_demo.py --serve` in one terminal, `cd frontend && npm run dev` in another, then open http://127.0.0.1:5173/. (Linux and macOS: `.venv/bin/python`.)
 
 ## Start here
+
+- **[docs/DEMO.md](docs/DEMO.md)** — reproduce the demonstration step by step.
+- **[docs/FINAL-SUMMARY.md](docs/FINAL-SUMMARY.md)** — architecture, capabilities, research findings, limitations, known risks.
+- **[docs/API.md](docs/API.md)** — endpoints, response format, security notes.
+- **[docs/DAY2-RESULTS.md](docs/DAY2-RESULTS.md)** — the first local-LLM evaluation (pilot), with an erratum.
 
 - **[STAGE0-FOUNDATION.md](STAGE0-FOUNDATION.md)** — research questions, hypotheses, definitions, metrics, baselines, benchmark design, and scope.
 
@@ -43,5 +61,11 @@ The objective is to determine whether an evidence-aware retrieval strategy can a
 | Path | Contents |
 |---|---|
 | [docs/](docs/) | Stage design documents |
-| [code/](code/) | Retrieval systems, benchmark generation, evaluation harness |
+| [code/ebr/](code/ebr/) | Benchmark generator, retrieval policies, experiment runner, LLM layer (research core; standard library only) |
+| [code/ebr_live/](code/ebr_live/) | Local Ollama provider (the only code that talks to a model) |
+| [code/ebr_api/](code/ebr_api/) | FastAPI backend: ingestion, queries, citations, SQLite history |
+| [frontend/](frontend/) | React UI |
+| [demo/](demo/) | Runnable demos and experiment drivers (`final_demo.py` is the application demo) |
+| [tests/](tests/) | Python test suite (`pytest`); frontend tests are in `frontend/src` |
+| `data/` | Generated data, experiment results (with manifests) and local databases; ignored by Git |
 | [configs/](configs/) | Experiment configurations |
