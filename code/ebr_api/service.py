@@ -191,7 +191,7 @@ class Service:
 
     def health(self) -> dict:
         out = {"status": "ok", "provider_enabled": self.provider is not None, "model": self.model_summary(), "policies": list(POLICIES),
-               "default_policy": DEFAULT_POLICY, "corpus_version": self.corpus_version, **self.store.counts()}
+               "default_policy": DEFAULT_POLICY, "corpus_version": self.corpus_version, "store": getattr(self.store, "backend", "unknown"), **self.store.counts()}
         if self.provider is None:
             out["status"] = "degraded"
             out["detail"] = "no language model configured; ingestion works, queries return 503"

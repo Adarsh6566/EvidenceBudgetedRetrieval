@@ -33,7 +33,7 @@ def test_the_research_core_never_imports_or_mentions_the_api():
 
 
 def test_the_api_files_are_the_expected_set():
-    assert [os.path.basename(p) for p in API_FILES] == ["__init__.py", "__main__.py", "app.py", "guard.py", "ingest.py", "service.py", "store.py"]
+    assert [os.path.basename(p) for p in API_FILES] == ["__init__.py", "__main__.py", "app.py", "guard.py", "ingest.py", "migrate.py", "postgres_store.py", "service.py", "store.py"]
 
 
 def test_the_api_imports_no_evaluator_world_gold_or_defect_code():
@@ -73,10 +73,11 @@ def test_the_api_opens_no_network_connection_itself_and_reads_no_credentials():
 
 def test_the_server_binds_to_loopback_only():
     source = open(os.path.join(CODE, "ebr_api", "__main__.py"), encoding="utf-8").read()
-    assert 'host="127.0.0.1"' in source and "0.0.0.0" not in source
+    assert 'os.environ.get("EBR_API_HOST", "127.0.0.1")' in source and "0.0.0.0" not in source  # loopback unless configured; the wide bind lives only in the container configuration
+    assert "workers=1" in source  # the in-memory index and lock are process-local: never more than one worker
 
 
 def test_the_api_dependencies_are_listed_apart_from_the_core():
     text = open(os.path.join(os.path.dirname(CODE), "requirements-api.txt"), encoding="utf-8").read()
     names = {line.split("==")[0].strip() for line in text.splitlines() if line.strip() and not line.startswith("#")}
-    assert names == {"fastapi", "uvicorn", "httpx"}
+    assert names == {"fastapi", "uvicorn", "httpx", "psycopg[binary]"}

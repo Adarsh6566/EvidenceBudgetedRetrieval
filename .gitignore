@@ -17,3 +17,9 @@ data/
 # Packaging byproducts if pip is run in place
 build/
 *.egg-info/
+
+# Local secrets (database password files); never commit
+secrets/
+
+# Database backups (pg_dump files hold all stored documents); never commit
+backups/

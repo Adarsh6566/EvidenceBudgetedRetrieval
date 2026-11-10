@@ -1,0 +1,13 @@
+# Allow-list: the images need only these. Everything else (the virtual environment, data, secrets, tests, history) stays out of the build context.
+*
+!code
+!requirements-api.lock
+!frontend
+!deploy/nginx.conf
+!deploy/nginx-security-headers.conf
+# ...minus build debris inside what was allowed
+**/__pycache__
+**/*.pyc
+code/**/*.egg-info
+frontend/node_modules
+frontend/dist

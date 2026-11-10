@@ -58,6 +58,32 @@ curl -s -X POST http://127.0.0.1:8731/query -H "Content-Type: application/json" 
 - **Stale answers in the UI:** an answer is stamped with the corpus version it was produced from; if the documents change, the UI marks it out of date and flags citations whose source document was removed.
 - **SQLite:** every statement is parameterised; one short-lived connection per operation; foreign keys on. Query records keep their cited text, so they stay traceable after a document is deleted.
 
+## Storage backends
+
+SQLite is the default and needs no configuration (`EBR_API_DB` chooses the file, default `data/app/ebr_api.sqlite3`). PostgreSQL is selected only by environment variables, so local development is unchanged:
+
+| Variable | Meaning |
+|---|---|
+| `EBR_DATABASE_URL` | a full `postgresql://user:password@host:5432/dbname` string, or |
+| `EBR_DB_HOST` (+ `EBR_DB_PORT` 5432, `EBR_DB_NAME` ebr, `EBR_DB_USER` ebr) | components; the password comes from the file named by `EBR_DB_PASSWORD_FILE` (preferred) or `EBR_DB_PASSWORD` |
+| `EBR_DB_CONNECT_TIMEOUT` | seconds, default 5 |
+
+Precedence: an explicit database path in code (tests) > PostgreSQL variables > `EBR_API_DB` > the default file. `GET /health` reports `"store": "sqlite"` or `"postgresql"`. The PostgreSQL driver (`psycopg`) is imported only when PostgreSQL is selected. Existing SQLite databases are never migrated or altered, and no data moves between backends. **The PostgreSQL schema is owned by versioned migrations** (`code/ebr_api/migrations/postgres/NNNN_name.sql`, tracked in `schema_migrations` with checksums). `python -m ebr_api.migrate` applies pending ones (safe to rerun; serialised by an advisory lock; an edited, already-applied migration or a database newer than the code is refused), `python -m ebr_api.migrate status` lists them. The API never creates tables: at start it waits up to `EBR_DB_WAIT_SECONDS` (default 60) for every migration to be recorded and then refuses to start (`EBR_DB_AUTO_MIGRATE=1` makes it apply them itself instead). `EBR_DB_SCHEMA` optionally confines everything to one PostgreSQL schema.
+
+**Local PostgreSQL in Docker** (`compose.yaml`: PostgreSQL 16, named volume `ebr_pgdata`, health check, password as a Docker secret from the git-ignored `secrets/ebr_db_password.txt`, port published on `127.0.0.1:5433` only; needs Docker with Compose v2):
+
+```bash
+python deploy/db.py secret      # once: create the password file (never overwritten, never printed)
+python deploy/db.py up          # start PostgreSQL and wait until healthy
+python deploy/db.py migrate     # apply the migrations
+python deploy/db.py test        # run the PostgreSQL integration tests against it
+python deploy/db.py down        # stop; data stays in the volume (`docker compose down -v` deletes it)
+```
+
+Then run the API against it with the variables printed by `python deploy/db.py env` (host, port, name, user and `EBR_DB_PASSWORD_FILE`). PostgreSQL tests run when `EBR_TEST_POSTGRES_URL` points at a server (`pytest -rs` lists them as blocked otherwise).
+
+The containerised deployment (PostgreSQL, migration job, backend, Nginx) is described in `docs/DEPLOYMENT.md`; the backend there is configured with `EBR_API_HOST`, `EBR_API_ALLOWED_HOSTS` and `EBR_API_ALLOWED_ORIGINS` (comma-separated lists; defaults are loopback only).
+
 ## Known limits
 
 Single user, no authentication, loopback only. The index is rebuilt on every ingestion (fine for hundreds of chunks). Model answers are cached in memory only, so a restart repeats the model calls. A cold first query loads the model (tens of seconds). Session grouping of queries is not implemented. The local model is not deterministic, so repeated runs on a fresh process may differ.

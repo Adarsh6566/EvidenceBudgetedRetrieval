@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from ebr.llm.types import LLMError
 from ebr_api import guard, ingest
 from ebr_api.service import DEFAULT_POLICY, Service, ServiceError
-from ebr_api.store import Store
+from ebr_api.store import DEFAULT_DB, open_store
 from ebr_live import ollama
 
 __all__ = ["create_app", "build_provider", "DEFAULT_DB", "API_VERSION", "PROTECTIONS"]
@@ -27,7 +27,6 @@ __all__ = ["create_app", "build_provider", "DEFAULT_DB", "API_VERSION", "PROTECT
 API_VERSION = "0.2.0"  # 0.1.0 was the pre-hardening API; clients and the demo script refuse older servers
 PROTECTIONS = ("host_allow_list", "origin_allow_list", "body_size_limit", "input_validation")
 
-DEFAULT_DB = os.path.join("data", "app", "ebr_api.sqlite3")  # data/ is git-ignored
 
 
 class DocumentRequest(BaseModel):
@@ -55,15 +54,17 @@ def _csv(value: Optional[str], default: tuple) -> tuple:
 
 
 def create_app(provider=None, *, db_path: Optional[str] = None, env: Mapping[str, str] = os.environ, use_environment: bool = True,
-               allowed_hosts: Optional[tuple] = None, allowed_origins: Optional[tuple] = None, max_body_bytes: int = guard.DEFAULT_MAX_BODY) -> FastAPI:
-    """``allowed_hosts`` / ``allowed_origins`` default to loopback names and the UI's dev server; ``EBR_API_ALLOWED_ORIGINS`` (comma separated) overrides."""
+               allowed_hosts: Optional[tuple] = None, allowed_origins: Optional[tuple] = None, max_body_bytes: int = guard.DEFAULT_MAX_BODY,
+               store=None) -> FastAPI:
+    """``allowed_hosts`` / ``allowed_origins`` default to loopback names and the UI's dev server; ``EBR_API_ALLOWED_HOSTS`` / ``EBR_API_ALLOWED_ORIGINS`` (comma separated) override them.
+    ``store`` injects a ready store (tests); otherwise ``open_store`` chooses SQLite or PostgreSQL from the environment."""
     if provider is None and use_environment:
         provider = build_provider(env)
-    service = Service(Store(db_path or env.get("EBR_API_DB", DEFAULT_DB)), provider)
+    service = Service(store if store is not None else open_store(db_path, env), provider)  # explicit db_path > EBR_DATABASE_URL / EBR_DB_HOST (PostgreSQL) > EBR_API_DB > default SQLite file
     app = FastAPI(title="EvidenceBudgetedRetrieval API", version=API_VERSION,
                   description="Fact lookup over ingested documents with citations and evidence-based abstention (local Ollama model).")
     app.state.service = service
-    app.add_middleware(guard.Guard, hosts=allowed_hosts or guard.DEFAULT_HOSTS,
+    app.add_middleware(guard.Guard, hosts=allowed_hosts or _csv(env.get("EBR_API_ALLOWED_HOSTS"), guard.DEFAULT_HOSTS),
                        origins=allowed_origins or _csv(env.get("EBR_API_ALLOWED_ORIGINS"), guard.DEFAULT_ORIGINS), max_body_bytes=max_body_bytes)
 
     @app.exception_handler(RequestValidationError)
