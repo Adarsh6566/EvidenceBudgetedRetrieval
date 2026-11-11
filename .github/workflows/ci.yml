@@ -1,0 +1,151 @@
+# Continuous integration for EvidenceBudgetedRetrieval. It only TESTS and VALIDATES: nothing is published, pushed to a registry or deployed.
+#
+#   python    full Python suite on a clean Linux checkout (the PostgreSQL tests are reported as skipped here; the "postgres" job runs them)
+#   frontend  UI tests + production build + dependency audit
+#   postgres  Compose validation, then the project's own tooling: PostgreSQL service, migrations, integration + backup/restore tests
+#   stack     builds BOTH production images, validates the Compose file, starts the production stack and runs the deployment smoke checks
+#
+# Secrets: nothing is stored in the repository or in GitHub secrets. The database password is generated fresh on every run (openssl), registered as
+# masked BEFORE it is written to the git-ignored secrets/ebr_db_password.txt, and never echoed. The workflow has read-only repository permissions
+# and no registry or cloud credentials, so a run cannot publish or deploy anything. Third-party actions are pinned to full commit SHAs.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  python:
+    name: Python tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"   # the version the backend image runs and the project asserts
+      - name: Install the pinned dependencies (the same set the backend image installs)
+        run: python -m pip install -r requirements-api.lock -r requirements-dev.txt
+      - name: Test suite
+        env:
+          PYTHONPATH: code:tests/unit
+        run: python -m pytest tests -q -rs -p no:cacheprovider -W ignore
+
+  frontend:
+    name: Frontend tests and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"   # the version the frontend image builds with
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+      - name: Dependency audit (fails on high or critical advisories)
+        run: npm audit --audit-level=high
+
+  postgres:
+    name: PostgreSQL migrations and integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: code:tests/unit
+      EBR_DB_PORT: "5433"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements-api.lock -r requirements-dev.txt
+      - name: Generate a masked, throw-away database password
+        run: |
+          set -eu
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::${password}"
+          install -d -m 700 secrets
+          (umask 022; printf '%s' "${password}" > secrets/ebr_db_password.txt)  # 0644 in a 0700 directory: the container users must be able to read the bind-mounted file
+      - name: Validate both Compose configurations
+        run: |
+          docker compose -f compose.yaml config -q
+          docker compose -f compose.yaml -f compose.dev-db.yaml config -q
+      - name: Start PostgreSQL (the project's development configuration) and wait until healthy
+        run: python deploy/db.py up
+      - name: Apply the migrations, then rerun them (must change nothing)
+        run: |
+          python deploy/db.py migrate
+          python deploy/db.py migrate | tee /tmp/second-run.txt
+          grep -q "up to date" /tmp/second-run.txt
+          python deploy/db.py status
+      - name: PostgreSQL integration tests and backup/restore cycle (disposable databases only)
+        run: python deploy/db.py test
+      - name: Container logs on failure
+        if: failure()
+        run: docker compose -f compose.yaml -f compose.dev-db.yaml logs --no-color postgres | tail -n 60
+      - name: The password must be absent from the container logs (also after failures)
+        if: always()
+        run: |
+          if docker compose -f compose.yaml -f compose.dev-db.yaml logs --no-color 2>&1 | grep -qF -- "$(cat secrets/ebr_db_password.txt)"; then echo "password found in container logs"; exit 1; fi
+      - name: Stop
+        if: always()
+        run: python deploy/db.py down
+
+  stack:
+    name: Production images and deployment smoke checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Generate a masked, throw-away database password
+        run: |
+          set -eu
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::${password}"
+          install -d -m 700 secrets
+          (umask 022; printf '%s' "${password}" > secrets/ebr_db_password.txt)  # 0644 in a 0700 directory: the container users must be able to read the bind-mounted file
+      - name: Validate the production Compose file and show that it contains no secret value
+        run: |
+          docker compose -f compose.yaml config -q
+          if docker compose -f compose.yaml config | grep -qF -- "$(cat secrets/ebr_db_password.txt)"; then echo "password found in rendered config"; exit 1; fi
+      - name: Build both production images, start the stack, wait until every service is healthy
+        run: python deploy/db.py stack-up
+      - name: Image sizes and users
+        run: |
+          docker image ls --filter 'reference=ebr-*'
+          docker image inspect ebr-backend:local ebr-frontend:local --format '{{index .RepoTags 0}} user={{.Config.User}}'
+      - name: Deployment smoke checks (production configuration, including persistence across a backend restart)
+        run: python deploy/db.py smoke --write
+      - name: Container logs on failure (the password is masked and was verified absent from them)
+        if: failure()
+        run: docker compose -f compose.yaml logs --no-color --tail 80
+      - name: Stop (the CI machine is discarded anyway)
+        if: always()
+        run: python deploy/db.py stack-down

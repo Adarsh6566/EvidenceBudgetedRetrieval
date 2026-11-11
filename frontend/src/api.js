@@ -24,7 +24,7 @@ async function request(method, path, body) {
       body: body ? JSON.stringify(body) : undefined,
     })
   } catch {
-    throw new ApiError(0, 'unreachable', 'Cannot reach the API at 127.0.0.1:8731. Is the backend running?')
+    throw new ApiError(0, 'unreachable', 'Cannot reach the API. Is the backend running?')
   }
   let data = null
   try {

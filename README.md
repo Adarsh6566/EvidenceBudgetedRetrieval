@@ -15,6 +15,8 @@ cd frontend && npm install && cd ..
 .venv/Scripts/python demo/final_demo.py          # scripted demo on a fresh database (about a minute)
 ```
 
+Everything in containers (PostgreSQL + migrations + backend + Nginx UI on http://127.0.0.1:8080): `python deploy/db.py secret` then `python deploy/db.py stack-up`; see **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
+
 Web UI: `.venv/Scripts/python demo/final_demo.py --serve` in one terminal, `cd frontend && npm run dev` in another, then open http://127.0.0.1:5173/. (Linux and macOS: `.venv/bin/python`.)
 
 ## Start here
@@ -69,3 +71,5 @@ The objective is to determine whether an evidence-aware retrieval strategy can a
 | [tests/](tests/) | Python test suite (`pytest`); frontend tests are in `frontend/src` |
 | `data/` | Generated data, experiment results (with manifests) and local databases; ignored by Git |
 | [configs/](configs/) | Experiment configurations |
+
+Back up and restore the PostgreSQL database (`python deploy/db.py backup` / `restore`): **[docs/BACKUP-RECOVERY.md](docs/BACKUP-RECOVERY.md)**.

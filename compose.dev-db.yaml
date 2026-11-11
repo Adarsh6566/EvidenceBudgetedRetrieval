@@ -1,0 +1,12 @@
+# Development override: publish PostgreSQL on the loopback interface ONLY, so host-run tools (the API started from a terminal, the
+# PostgreSQL integration tests, python -m ebr_api.migrate) can reach it. Not used by `python deploy/db.py stack-up`.
+#   docker compose -f compose.yaml -f compose.dev-db.yaml up -d --wait postgres      (deploy/db.py up does this)
+# Docker cannot publish ports from a container that is only on an "internal" network, so in this mode PostgreSQL also joins the
+# (non-internal) edge network. The production stack (compose.yaml alone) keeps PostgreSQL private.
+services:
+  postgres:
+    networks:
+      - private
+      - edge
+    ports:
+      - "127.0.0.1:${EBR_DB_PORT:-5433}:5432"

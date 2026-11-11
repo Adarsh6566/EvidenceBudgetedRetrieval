@@ -1,7 +1,17 @@
-"""SQLite storage: ingested documents, their public chunks, and every query with its full traceability record.
+"""Storage for the API: ingested documents, their public chunks, and every query with its full traceability record.
 
-One connection per operation (safe across the web server's worker threads). The query table keeps the complete response as JSON,
-including the cited chunk texts, so an answer stays traceable after a document is deleted or the corpus changes.
+Two interchangeable backends implement the same interface (``STORE_INTERFACE``):
+
+* ``SqliteStore`` (this module): the default, a single file, one connection per operation. Unchanged behaviour; ``Store`` remains its name.
+* ``PostgresStore`` (``ebr_api.postgres_store``): selected only by configuration, imported lazily so the PostgreSQL driver is never needed
+  for SQLite use.
+
+``open_store`` chooses the backend. Precedence: an explicit ``path`` argument (always SQLite) > ``EBR_DATABASE_URL`` or ``EBR_DB_HOST``
+(PostgreSQL) > ``EBR_API_DB`` (SQLite file) > the default SQLite file. Nothing about an existing SQLite database changes, and no data
+is ever migrated or copied between backends here.
+
+The query table keeps the complete response as JSON, including the cited chunk texts, so an answer stays traceable after a document is
+deleted or the corpus changes.
 """
 
 from __future__ import annotations
@@ -10,9 +20,14 @@ import contextlib
 import json
 import os
 import sqlite3
-from typing import Optional
+from typing import Mapping, Optional
 
-__all__ = ["Store"]
+__all__ = ["Store", "SqliteStore", "open_store", "STORE_INTERFACE", "DEFAULT_DB", "postgres_requested"]
+
+DEFAULT_DB = os.path.join("data", "app", "ebr_api.sqlite3")  # data/ is git-ignored
+
+# The methods the service (and the tests that compare backends) rely on, with the same signatures and results in every backend.
+STORE_INTERFACE = ("add_document", "delete_document", "documents", "document", "public_chunks", "titles", "add_query", "query", "counts")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -28,7 +43,9 @@ CREATE TABLE IF NOT EXISTS queries (
 """
 
 
-class Store:
+class SqliteStore:
+    backend = "sqlite"
+
     def __init__(self, path: str) -> None:
         self.path = path
         if path != ":memory:":
@@ -104,3 +121,24 @@ class Store:
         with self._connect() as db:
             return {"documents": db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], "chunks": db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0],
                     "queries": db.execute("SELECT COUNT(*) FROM queries").fetchone()[0]}
+
+
+Store = SqliteStore  # the historical name: existing imports and tests keep working
+
+
+def postgres_requested(env: Mapping[str, str]) -> bool:
+    return bool((env.get("EBR_DATABASE_URL") or "").strip() or (env.get("EBR_DB_HOST") or "").strip())
+
+
+def open_store(path: Optional[str] = None, env: Optional[Mapping[str, str]] = None):
+    """The configured store. See the module docstring for the precedence. Never creates or changes anything in a database that is not selected."""
+    env = os.environ if env is None else env
+    if path:
+        return SqliteStore(path)
+    if postgres_requested(env):
+        from ebr_api import migrate, postgres_store  # lazy: the PostgreSQL driver is needed only here
+        conninfo, schema = postgres_store.conninfo_from_env(env), postgres_store.schema_from_env(env)
+        if (env.get("EBR_DB_AUTO_MIGRATE") or "").strip() == "1":
+            migrate.apply_postgres(conninfo, schema)  # opt-in; otherwise the store waits for a separate `python -m ebr_api.migrate`
+        return postgres_store.PostgresStore(conninfo, schema=schema, wait_seconds=postgres_store.wait_seconds_from_env(env))
+    return SqliteStore(env.get("EBR_API_DB") or DEFAULT_DB)

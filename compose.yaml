@@ -1,0 +1,162 @@
+# EvidenceBudgetedRetrieval, the whole stack: PostgreSQL -> migrations -> backend (FastAPI, one worker) -> frontend (Nginx).
+#
+#   python deploy/db.py secret       # once: writes secrets/ebr_db_password.txt (git-ignored; never overwritten)
+#   python deploy/db.py stack-up     # builds the images and starts everything, waiting until it is healthy
+#   open http://127.0.0.1:8080/      # the UI; /api/... is proxied to the backend
+#   python deploy/db.py stack-down   # stops it; the database volume (and so the data) is kept
+#
+# Ports: ONLY the frontend is published, and only on 127.0.0.1 (never on the network). PostgreSQL and the backend have no published ports:
+# they are reachable only from inside the compose network, which has no route to the internet. (For host-side development and tests,
+# compose.dev-db.yaml adds a loopback-only PostgreSQL port: see deploy/db.py.)
+# Secrets: the database password is a Docker secret read from the git-ignored file below; it is in no image layer, no environment variable and no .env.
+# Ollama is NOT part of this stack. It stays optional and native on Windows; with it off, ingestion and everything else works and /query answers 503.
+name: ebr
+
+x-database: &database
+  EBR_DB_HOST: postgres
+  EBR_DB_PORT: "5432"
+  EBR_DB_NAME: ${EBR_DB_NAME:-ebr}
+  EBR_DB_USER: ${EBR_DB_USER:-ebr}
+  EBR_DB_PASSWORD_FILE: /run/secrets/ebr_db_password
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${EBR_DB_NAME:-ebr}
+      POSTGRES_USER: ${EBR_DB_USER:-ebr}
+      POSTGRES_PASSWORD_FILE: /run/secrets/ebr_db_password
+    secrets:
+      - ebr_db_password
+    volumes:
+      - ebr_pgdata:/var/lib/postgresql/data
+    networks:
+      - private
+    healthcheck:
+      # -h 127.0.0.1: during first-time initialisation the image runs a temporary server that listens on a unix socket only,
+      # so a TCP check turns healthy only for the real server.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    # The entrypoint starts as root only to fix ownership of the data directory, then drops to the postgres user: keep just those capabilities.
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run/postgresql
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    pids_limit: 200
+    security_opt:
+      - no-new-privileges:true
+
+  # One-shot: applies the schema migrations (safe to rerun), then exits 0. The backend does not start until this has succeeded.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    image: ebr-backend:local
+    command: ["python", "-m", "ebr_api.migrate"]
+    restart: "no"
+    environment:
+      <<: *database
+      EBR_DB_WAIT_SECONDS: "60"
+    secrets:
+      - ebr_db_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - private
+    read_only: true
+    cap_drop:
+      - ALL
+    pids_limit: 100
+    security_opt:
+      - no-new-privileges:true
+
+  backend:
+    image: ebr-backend:local
+    restart: unless-stopped
+    environment:
+      <<: *database
+      EBR_DB_WAIT_SECONDS: "60"            # the store also waits for every migration to be recorded before it accepts work
+      EBR_API_HOST: 0.0.0.0                # inside the private network only; nothing is published
+      EBR_API_PORT: "8731"
+      EBR_API_ALLOWED_HOSTS: localhost,127.0.0.1   # Nginx forwards the browser's own Host, so a rebinding page is refused here too
+      EBR_API_ALLOWED_ORIGINS: http://127.0.0.1:${EBR_PUBLIC_PORT:-8080},http://localhost:${EBR_PUBLIC_PORT:-8080}
+      # EBR_OLLAMA_ENABLE / EBR_OLLAMA_MODEL are deliberately not set: the model server is not part of this stack.
+    secrets:
+      - ebr_db_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - private
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,sys,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8731/health', timeout=4)); sys.exit(0 if d.get('api_version') and d.get('store')=='postgresql' else 1)"]
+      interval: 10s
+      timeout: 6s
+      retries: 6
+      start_period: 15s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    pids_limit: 100
+    security_opt:
+      - no-new-privileges:true
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    image: ebr-frontend:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${EBR_PUBLIC_PORT:-8080}:8080"   # the ONLY published port, loopback only
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - private
+      - edge
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/nginx-health"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 5s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    pids_limit: 100
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  # postgres, migrate, backend and the frontend talk here; "internal" means no route to the internet or the host's network.
+  private:
+    internal: true
+  # Publishing a port needs a normal network; only the frontend joins it.
+  edge: {}
+
+secrets:
+  ebr_db_password:
+    file: ./secrets/ebr_db_password.txt
+
+volumes:
+  ebr_pgdata:
