@@ -2,7 +2,32 @@
 
 A research project on retrieval systems that decide, under a cost and latency budget, when to retrieve more evidence, when they have enough to answer, and when to abstain.
 
-**Current state:** the design (Stages 0–1) is complete; a deterministic benchmark generator, five retrieval policies and an experiment runner are implemented (`code/ebr`); an LLM reader/analyser layer runs against a **local** model through Ollama (`code/ebr_live`); and a small local application (FastAPI backend + React UI) demonstrates the system end to end. The central research hypothesis is **not yet proven**; see [docs/FINAL-SUMMARY.md](docs/FINAL-SUMMARY.md).
+**Current state:** the design (Stages 0–1) is complete; a deterministic benchmark generator, five retrieval policies and an experiment runner are implemented (`code/ebr`); an LLM reader/analyser layer runs against a **local** model through Ollama (`code/ebr_live`); and an application (FastAPI backend + React UI) demonstrates the system end to end. The branch `phase1/workspace-isolation` extends that application into a **hosted, invite-only, multi-user service** (per-user workspaces, accounts, least-privilege PostgreSQL roles, gated migrations, erasure-aware backups, locked-down container networks, a model gate and an approval-gated Oracle Cloud rollout plan). The hosted deployment has been rehearsed only on disposable Docker stacks and has **not** been run on a real cloud host. The central research hypothesis is **not yet proven**; see [docs/FINAL-SUMMARY.md](docs/FINAL-SUMMARY.md).
+
+## New here? Read in this order
+
+| Order | File | What it gives you |
+|---|---|---|
+| 1 | **[PROJECT-STATUS.md](PROJECT-STATUS.md)** | **Where the project stands and how to continue it**: what exists, what is verified, what is *not* proven, next steps (deployment and research), how to run and test, working agreements, a map of every important file |
+| 2 | **[interview.md](interview.md)** | A study guide that explains the whole project — research design, retrieval and LLM layer, security, database, deployment, testing, war stories, hard questions with answers, numbers — in the form of interview preparation. Also the fastest way for a newcomer to learn *why* things are the way they are |
+| 3 | [docs/FINAL-SUMMARY.md](docs/FINAL-SUMMARY.md) | Research architecture, findings, limitations, known risks |
+| 4 | [docs/OCI-PROVISIONING.md](docs/OCI-PROVISIONING.md) | The executable Oracle Cloud plan: 15 approval-gated stages, 22 approvals, cost model, stop conditions, rollback |
+
+### Where the new material lives (added on this branch)
+
+| File | Contents |
+|---|---|
+| [PROJECT-STATUS.md](PROJECT-STATUS.md), [interview.md](interview.md) | hand-over guide and study guide (see above) |
+| [docs/OCI-PROVISIONING.md](docs/OCI-PROVISIONING.md) | the final provisioning instructions |
+| [docs/OCI-RUNBOOK.md](docs/OCI-RUNBOOK.md) | the longer rationale (Always Free vs Pay As You Go, what is proven where); partly superseded by the file above |
+| [docs/PRODUCTION-ROLLOUT.md](docs/PRODUCTION-ROLLOUT.md) | application-side rollout: overlays, network topology, firewall, migration, rollback |
+| [docs/FINAL-REPORT-PHASE3.md](docs/FINAL-REPORT-PHASE3.md) | verification record of the hardening phase (reachability matrix, TLS, secrets scan, defects found) |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [docs/BACKUP-RECOVERY.md](docs/BACKUP-RECOVERY.md), [docs/API.md](docs/API.md) | updated for accounts, roles, backups with erasure replay, the model transport |
+| `compose.roles.yaml`, `compose.hosted.yaml`, `compose.model.yaml` | Compose overlays: least-privilege roles + accounts + admin container; TLS and the public name; the model gate |
+| `deploy/oci/` | host hardening, host verification, firewall self-test, TLS helper, restore drill, model and queue benchmarks |
+| `deploy/model_firewall.sh`, `deploy/check_isolation.sh`, `deploy/offbox_sync.sh`, `deploy/offbox_restore.sh`, `deploy/smoke_accounts.py` | host firewall, reachability matrix, off-box backups with paired erasure logs, authenticated smoke test |
+| `code/ebr_api/{auth,runtime,admin,ids,roles,erasure_log,model_transport}.py`, `migrations/postgres/0003–0005` | accounts, per-workspace runtimes and queue, admin CLI, grants, erasure log, allow-listed model access, schema |
+| `frontend/src/{auth,workspace,results}.jsx`, `flow.js`, `hooks.js`, `journey.test.jsx` | the authenticated user journey |
 
 ## Try it (local, no cloud, no paid API)
 
@@ -65,8 +90,10 @@ The objective is to determine whether an evidence-aware retrieval strategy can a
 | [docs/](docs/) | Stage design documents |
 | [code/ebr/](code/ebr/) | Benchmark generator, retrieval policies, experiment runner, LLM layer (research core; standard library only) |
 | [code/ebr_live/](code/ebr_live/) | Local Ollama provider (the only code that talks to a model) |
-| [code/ebr_api/](code/ebr_api/) | FastAPI backend: ingestion, queries, citations, SQLite history |
-| [frontend/](frontend/) | React UI |
+| [code/ebr_api/](code/ebr_api/) | FastAPI backend: accounts and sessions, per-workspace runtimes, model queue, ingestion, queries, citations, history, admin CLI, PostgreSQL/SQLite stores, migrations |
+| [frontend/](frontend/) | React UI (login, invitation and reset, upload, ask, citations, history) |
+| [deploy/](deploy/) | database/stack helper (`db.py`), backup/restore/preflight, Nginx and TLS rendering, model gate, host firewall, smoke tests, off-box sync, `oci/` host scripts |
+| `compose.yaml` + overlays | the container stack; overlays `compose.roles.yaml`, `compose.hosted.yaml`, `compose.model.yaml`, `compose.dev-db.yaml` |
 | [demo/](demo/) | Runnable demos and experiment drivers (`final_demo.py` is the application demo) |
 | [tests/](tests/) | Python test suite (`pytest`); frontend tests are in `frontend/src` |
 | `data/` | Generated data, experiment results (with manifests) and local databases; ignored by Git |
