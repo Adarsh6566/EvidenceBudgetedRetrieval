@@ -43,10 +43,10 @@ def test_deleting_a_document_changes_the_corpus_but_every_old_query_record_stays
     answered = client.post("/query", json={"question": ASK}).json()
     abstained = client.post("/query", json={"question": "What is the tier of Quartz Ledger?"}).json()
     before = {q["query_id"]: client.get(f"/queries/{q['query_id']}").json() for q in (answered, abstained)}
-    version_before = service.corpus_version
+    version_before = service.corpus_version(A.LOCAL)
     for doc in (orion, quartz):
         assert client.delete(f"/documents/{doc['doc_id']}").status_code == 200
-    assert service.corpus_version == "empty" and client.get("/documents").json()["documents"] == []
+    assert service.corpus_version(A.LOCAL) == "empty" and client.get("/documents").json()["documents"] == []
     assert client.post("/query", json={"question": ASK}).status_code == 409  # the corpus is gone; no stale answer
     for query_id, record in before.items():
         after = client.get(f"/queries/{query_id}").json()
@@ -240,9 +240,9 @@ def test_quotes_and_sql_text_in_titles_questions_and_ids_are_inert(tmp_path):
     doc = A.ingest(client, title, A.ORION)
     assert client.get("/documents").json()["documents"][0]["title"] == title
     answer = client.post("/query", json={"question": "What is the deployment region of Orion Gateway'); DROP TABLE queries;--?"}).json()
-    assert answer["question"].endswith("--?") and service.store.counts()["queries"] == 1
+    assert answer["question"].endswith("--?") and service.store.counts(workspace_id=A.LOCAL.workspace_id)["queries"] == 1
     assert client.delete("/documents/x'; DROP TABLE chunks;--").status_code == 404
-    assert client.delete(f"/documents/{doc['doc_id']}").status_code == 200 and service.store.counts()["documents"] == 0
+    assert client.delete(f"/documents/{doc['doc_id']}").status_code == 200 and service.store.counts(workspace_id=A.LOCAL.workspace_id)["documents"] == 0
 
 
 def test_a_fresh_database_starts_empty_creates_its_directory_and_serves_health(tmp_path):

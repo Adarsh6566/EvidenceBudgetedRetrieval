@@ -33,7 +33,7 @@ def test_the_research_core_never_imports_or_mentions_the_api():
 
 
 def test_the_api_files_are_the_expected_set():
-    assert [os.path.basename(p) for p in API_FILES] == ["__init__.py", "__main__.py", "app.py", "guard.py", "ingest.py", "migrate.py", "postgres_store.py", "service.py", "store.py"]
+    assert [os.path.basename(p) for p in API_FILES] == ["__init__.py", "__main__.py", "admin.py", "app.py", "auth.py", "erasure_log.py", "guard.py", "ids.py", "ingest.py", "migrate.py", "model_transport.py", "postgres_store.py", "roles.py", "runtime.py", "service.py", "sqlite_schema.py", "store.py"]
 
 
 def test_the_api_imports_no_evaluator_world_gold_or_defect_code():
@@ -60,11 +60,18 @@ def test_no_identifier_in_the_api_names_gold_a_sidecar_or_evaluator_data():
                 assert not any(word in name.lower() for word in FORBIDDEN_WORDS), (os.path.basename(path), name)
 
 
+TRANSPORT = "model_transport.py"  # the ONE file allowed to reach the network: the allow-listed model transport (decision D3); see test_model_transport.py
+
+
 def test_the_api_opens_no_network_connection_itself_and_reads_no_credentials():
     for path in API_FILES:
         source = open(path, encoding="utf-8").read()
         top = {m.split(".")[0] for m in imports(path)}
-        assert not top & NETWORK, (path, top & NETWORK)
+        if os.path.basename(path) == TRANSPORT:
+            assert top & NETWORK == {"http"}, (path, top & NETWORK)  # exactly http.client, and nothing else
+            assert "ALLOWED_REQUESTS" in source and "check_model_address" in source and "is_private" in source
+        else:
+            assert not top & NETWORK, (path, top & NETWORK)
         for word in ("ANTHROPIC", "OPENAI", "API_KEY", "api_key", "AUTH_TOKEN", "ACCESS_TOKEN", "Bearer", "Authorization", "getenv"):
             assert word not in source, (os.path.basename(path), word)
         remainder = source.replace("http://127.0.0.1", "").replace("http://localhost", "")  # the loopback origins of the guard's allow-list are the only URLs
@@ -73,7 +80,7 @@ def test_the_api_opens_no_network_connection_itself_and_reads_no_credentials():
 
 def test_the_server_binds_to_loopback_only():
     source = open(os.path.join(CODE, "ebr_api", "__main__.py"), encoding="utf-8").read()
-    assert 'os.environ.get("EBR_API_HOST", "127.0.0.1")' in source and "0.0.0.0" not in source  # loopback unless configured; the wide bind lives only in the container configuration
+    assert 'env.get("EBR_API_HOST", "127.0.0.1")' in source and "0.0.0.0" not in source  # loopback unless configured; the wide bind lives only in the container configuration
     assert "workers=1" in source  # the in-memory index and lock are process-local: never more than one worker
 
 

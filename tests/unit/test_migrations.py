@@ -16,6 +16,7 @@ import uuid
 
 import pytest
 
+from ebr_api import ids as IDS
 from ebr_api import migrate as MG
 from ebr_api import postgres_store as PGS
 
@@ -101,16 +102,26 @@ C_SQL = "CREATE TABLE gamma (id INTEGER PRIMARY KEY);"
 
 def test_the_shipped_migrations_are_consecutive_named_and_loadable():
     loaded = MG.load_migrations()
-    assert [m.label for m in loaded] == ["0001_initial", "0002_chunks_doc_id_index"]
+    assert [m.label for m in loaded] == ["0001_initial", "0002_chunks_doc_id_index", "0003_auth_core", "0004_workspace_scope_expand", "0005_workspace_scope_contract"]
     assert all(re.fullmatch(r"[0-9a-f]{64}", m.checksum) and m.sql.strip() for m in loaded)
 
 
-def test_every_shipped_statement_is_idempotent_so_an_existing_database_is_adopted_not_damaged():
-    for m in MG.load_migrations():
+def test_every_early_statement_is_idempotent_so_an_existing_database_is_adopted_not_damaged():
+    for m in MG.load_migrations()[:2]:  # 0001-0002 adopt databases made by the first stores; later migrations run exactly once (tracked and checksummed)
         code = re.sub(r"--[^\n]*", "", m.sql)
         creates = re.findall(r"CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+(IF NOT EXISTS)?", code, re.I)
         assert creates and all(creates), m.label
         assert not re.search(r"(?:^|;)\s*(DROP|TRUNCATE|DELETE|UPDATE|ALTER)\b", code, re.I | re.M), m.label  # no destructive statement ships in a migration here
+
+
+def test_the_auth_migration_is_additive_and_the_two_that_rewrite_data_tables_are_gated():
+    third, fourth, fifth = MG.load_migrations()[2:]
+    code = re.sub(r"--[^\n]*", "", third.sql)
+    assert not third.gated and not re.search(r"(?:^|;)\s*(DROP|TRUNCATE|DELETE|UPDATE|ALTER|INSERT)\b", code, re.I | re.M)  # new tables only; no existing table is touched
+    assert sorted(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", third.sql)) == ["audit_log", "invites", "sessions", "users", "workspaces"]
+    assert fourth.gated and fifth.gated and fourth.sql.lstrip().startswith("-- gate: backup-verified") and fifth.sql.lstrip().startswith("-- gate: backup-verified")
+    assert not any(m.gated for m in MG.load_migrations()[:3])
+    assert "REFERENCES documents" not in re.sub(r"--[^\n]*", "", fourth.sql).split("CREATE TABLE IF NOT EXISTS query_sources")[1].split(");")[0]  # deletion-safe: no link to documents
 
 
 def test_the_checksum_ignores_line_endings_so_windows_and_linux_checkouts_agree():
@@ -234,6 +245,9 @@ class FakeCursor:
     def fetchall(self):
         return list(self.rows)
 
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
 
 class FakeConn:
     def __init__(self, log, applied=None, fail_on=None):
@@ -312,7 +326,7 @@ def test_a_schema_is_created_and_selected_only_after_the_lock_is_held(monkeypatc
     MG.apply_postgres("host=h", "t_schema_1", [mig(1, "a", A_SQL)])
     statements = [e[1] for e in log if e[1]]
     # the lock comes first: two runners creating the same schema at once collide (found against a real PostgreSQL)
-    assert "pg_advisory_lock" in statements[0] and statements[1] == 'CREATE SCHEMA IF NOT EXISTS "t_schema_1"' and statements[2] == 'SET search_path TO "t_schema_1"'
+    assert "pg_advisory_lock" in statements[0] and "pg_namespace" in statements[1] and statements[2] == 'CREATE SCHEMA "t_schema_1"' and statements[3] == 'SET search_path TO "t_schema_1"'
     for bad in ("x;drop", "a b", "1x"):
         with pytest.raises(MG.MigrationError):
             MG.apply_postgres("host=h", bad, [mig(1, "a", A_SQL)])
@@ -522,15 +536,15 @@ def pg_schema():
 @needs_pg
 def test_real_postgres_migrations_apply_rerun_and_report_status(pg_schema):
     first = MG.apply_postgres(PG_URL, pg_schema)
-    assert [m.label for m in first] == ["0001_initial", "0002_chunks_doc_id_index"]
+    assert [m.label for m in first] == [m.label for m in MG.load_migrations()] and len(first) == 5
     assert MG.apply_postgres(PG_URL, pg_schema) == []  # safe to rerun
     applied, todo = MG.status_postgres(PG_URL, pg_schema)
-    assert sorted(applied) == [1, 2] and todo == []
+    assert sorted(applied) == [1, 2, 3, 4, 5] and todo == []
     import psycopg
     with psycopg.connect(PG_URL, autocommit=True) as db:
         db.execute(f'SET search_path TO "{pg_schema}"')
-        assert db.execute("SELECT to_regclass('chunks_doc_id_idx') IS NOT NULL").fetchone()[0] is True
-        assert [r[0] for r in db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()] == [1, 2]
+        assert db.execute("SELECT to_regclass('chunks_workspace_doc_idx') IS NOT NULL").fetchone()[0] is True
+        assert [r[0] for r in db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()] == [1, 2, 3, 4, 5]
 
 
 @needs_pg
@@ -542,11 +556,11 @@ def test_real_postgres_adopts_a_database_created_by_the_earlier_store_without_lo
         db.execute(f'SET search_path TO "{pg_schema}"')
         db.execute(first.sql)
         db.execute("INSERT INTO documents VALUES ('d_000000000001', 'docs', 't', 'undated', 'x', 'h', 'now')")
-    MG.apply_postgres(PG_URL, pg_schema)
+    MG.apply_postgres(PG_URL, pg_schema, MG.load_migrations()[:3])  # 0004-0005 rewrite data tables and need a gate (tests/unit/test_migration_gates.py)
     with psycopg.connect(PG_URL, autocommit=True) as db:
         db.execute(f'SET search_path TO "{pg_schema}"')
         assert db.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 1  # the row is still there
-        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
+        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
 
 
 @needs_pg
@@ -573,12 +587,12 @@ def test_real_postgres_concurrent_runners_apply_each_migration_once(pg_schema):
         t.start()
     for t in threads:
         t.join()
-    assert errors == [] and sorted(results) == [0, 0, 0, 2]
+    assert errors == [] and sorted(results) == [0, 0, 0, 5]
 
 
 @needs_pg
 def test_real_postgres_a_failing_migration_leaves_no_trace_of_itself(pg_schema):
-    good = MG.load_migrations()
+    good = MG.load_migrations()[:2]
     broken = good + [mig(3, "broken", "CREATE TABLE half_done (id INT);\nCREATE TABLE half_done (id INT);")]
     with pytest.raises(Exception):
         MG.apply_postgres(PG_URL, pg_schema, broken)
@@ -596,6 +610,6 @@ def test_real_postgres_the_store_waits_for_a_migration_started_late(pg_schema):
     timer.start()
     try:
         store = PGS.PostgresStore(PG_URL, schema=pg_schema, wait_seconds=30)
-        assert store.counts() == {"documents": 0, "chunks": 0, "queries": 0}
+        assert store.counts(workspace_id=IDS.LEGACY_WORKSPACE_ID) == {"documents": 0, "chunks": 0, "queries": 0}
     finally:
         timer.join()

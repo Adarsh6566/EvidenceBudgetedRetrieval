@@ -213,18 +213,18 @@ def test_every_query_is_stored_with_corpus_version_policy_model_and_evidence_and
     for key in ("question", "policy", "corpus_version", "model", "citations", "evidence_considered", "retrieval", "usage", "failures", "values"):
         assert stored[key] == body[key], key
     assert stored["model"]["model_id"] == "fake-api-model" and set(stored["model"]["prompts"]) == {"analyse.v1", "read.v1"}
-    assert stored["corpus_version"] == service.corpus_version
+    assert stored["corpus_version"] == service.corpus_version(A.LOCAL)
     # the record keeps the cited text after the document is gone, and the corpus version records which corpus answered
     for document in client.get("/documents").json()["documents"]:
         client.delete(f"/documents/{document['doc_id']}")
     after = client.get(f"/queries/{body['query_id']}").json()
-    assert after["citations"][0]["chunk_text"] and after["corpus_version"] == body["corpus_version"] != service.corpus_version
+    assert after["citations"][0]["chunk_text"] and after["corpus_version"] == body["corpus_version"] != service.corpus_version(A.LOCAL)
     assert client.get("/queries/9999").status_code == 404
 
 
 def test_a_restarted_app_sees_the_same_documents_and_corpus_version(tmp_path):
     client, _, service = loaded(tmp_path)
-    version = service.corpus_version
+    version = service.corpus_version(A.LOCAL)
     again, _, service2 = A.make_client(tmp_path)  # same database file
-    assert service2.corpus_version == version and len(again.get("/documents").json()["documents"]) == 2
+    assert service2.corpus_version(A.LOCAL) == version and len(again.get("/documents").json()["documents"]) == 2
     assert again.post("/query", json={"question": ASK_REGION}).json()["values"] == ["eu-central"]

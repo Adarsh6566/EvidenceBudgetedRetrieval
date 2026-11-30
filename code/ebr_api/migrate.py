@@ -19,6 +19,11 @@ PostgreSQL schema; ``EBR_DB_WAIT_SECONDS`` (default 60) is how long to wait for 
     python -m ebr_api.migrate            # apply pending migrations ("up")
     python -m ebr_api.migrate status     # list applied and pending (--check: exit 1 if anything is pending)
 
+GATED MIGRATIONS. A migration whose leading comment contains ``-- gate: backup-verified`` changes tables that hold user data. The runner refuses
+to apply it unless, inside the same transaction and under an ACCESS EXCLUSIVE lock on those tables, it finds an unexpired, unconsumed row in
+``schema_migration_gates`` (written by ``deploy/db.py preflight`` after a verified backup and a verified test restore) whose data fingerprint equals the
+live data, and no other client is connected. The only exception is mechanical, not assumed: when the tables are empty at that moment nothing can be lost.
+
 SQLite is NOT migrated by this module: SQLite databases keep creating their tables on start exactly as before and are never altered here.
 """
 
@@ -26,7 +31,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import hashlib
+import json
 import os
 import re
 import sys
@@ -34,13 +41,20 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-__all__ = ["Migration", "MigrationError", "MigrationDrift", "SchemaNotReady", "load_migrations", "pending", "run", "PostgresBackend", "apply_postgres",
+__all__ = ["GateRefused", "GATES_DDL", "GATE_TTL_SECONDS", "FINGERPRINT_TABLES", "fingerprint_digest", "check_gate", "compute_fingerprint", "write_gate",
+           "other_client_sessions", "Migration", "MigrationError", "MigrationDrift", "SchemaNotReady", "load_migrations", "pending", "run", "PostgresBackend", "apply_postgres",
            "status_postgres", "is_current", "wait_until_current", "main", "MIGRATIONS_DIR", "LOCK_KEY", "TRACKING_DDL"]
 
 MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations", "postgres")
 LOCK_KEY = 7_233_000_001  # arbitrary application constant for pg_advisory_lock
 NAME = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 SCHEMA_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+GATE_HEADER = re.compile(r"^[ \t]*--[ \t]*gate:[ \t]*backup-verified[ \t]*$", re.M)
+GATE_TTL_SECONDS = 900  # a gate written by `preflight` is usable for 15 minutes
+FINGERPRINT_TABLES = (("documents", "doc_id"), ("chunks", "chunk_id"), ("queries", "query_id"))  # tables the gated migrations rewrite
+GATES_DDL = ("CREATE TABLE IF NOT EXISTS schema_migration_gates (gate_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, versions TEXT NOT NULL, "
+             "remaining TEXT NOT NULL, fingerprint TEXT NOT NULL, backup_file TEXT NOT NULL, backup_sha256 TEXT NOT NULL, restore_verified BOOLEAN NOT NULL, "
+             "created_at TIMESTAMPTZ NOT NULL DEFAULT now(), expires_at TIMESTAMPTZ NOT NULL, consumed_at TIMESTAMPTZ)")
 TRACKING_DDL = ("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, "
                 "applied_at TIMESTAMPTZ NOT NULL DEFAULT now())")
 
@@ -51,6 +65,10 @@ class MigrationError(Exception):
 
 class MigrationDrift(MigrationError):
     """The database and the migration files disagree about what was applied."""
+
+
+class GateRefused(MigrationError):
+    """A gated migration was refused: there is no valid, current, verified-backup gate for the data as it is right now."""
 
 
 class SchemaNotReady(MigrationError):
@@ -67,6 +85,10 @@ class Migration:
     @property
     def label(self) -> str:
         return f"{self.version:04d}_{self.name}"
+
+    @property
+    def gated(self) -> bool:
+        return GATE_HEADER.search(self.sql) is not None
 
 
 def checksum(sql: str) -> str:
@@ -118,6 +140,53 @@ def run(backend, migrations: Sequence[Migration], log: Callable[[str], None] = p
     return done
 
 
+# --------------------------------------------------------------------------- gates and fingerprints
+
+
+def fingerprint_digest(fingerprint: Mapping[str, Mapping[str, object]]) -> str:
+    """One SHA-256 over the per-table ``{count, md5}`` of the primary-key lists, so two states are equal exactly when every key list is equal."""
+    material = json.dumps({name: [fingerprint[name]["count"], fingerprint[name]["md5"]] for name in sorted(fingerprint)}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def check_gate(gate: Optional[Mapping[str, object]], version: int, live_digest: str, now: datetime.datetime) -> None:
+    """Raises ``GateRefused`` (naming the reason, never a value) unless ``gate`` allows applying ``version`` to data whose digest is ``live_digest``."""
+    if gate is None:
+        raise GateRefused(f"migration {version:04d} changes tables that hold data and needs a verified backup: run `python deploy/db.py preflight` first (no gate found)")
+    if gate["consumed_at"] is not None or version not in gate["remaining"]:
+        raise GateRefused(f"the preflight gate does not cover migration {version:04d} any more (already used): run `python deploy/db.py preflight` again")
+    if gate["expires_at"] <= now:
+        raise GateRefused("the preflight gate has expired (it is valid for 15 minutes): run `python deploy/db.py preflight` again")
+    if not gate["restore_verified"]:
+        raise GateRefused("the preflight gate records an unverified backup restore")
+    if gate["fingerprint"] != live_digest:
+        raise GateRefused("the data changed after the preflight (its fingerprint no longer matches): stop the backend and run `python deploy/db.py preflight` again")
+
+
+def compute_fingerprint(conn) -> Dict[str, Dict[str, object]]:
+    """Row count and an MD5 of the ordered primary-key list of each table the gated migrations rewrite (adding columns or tables does not change it)."""
+    out: Dict[str, Dict[str, object]] = {}
+    for table, key in FINGERPRINT_TABLES:
+        count, digest = conn.execute(f"SELECT COUNT(*), COALESCE(md5(string_agg({key}::text, ',' ORDER BY {key}::text COLLATE \"C\")), '') FROM {table}").fetchone()
+        out[table] = {"count": int(count), "md5": digest}
+    return out
+
+
+def other_client_sessions(conn) -> int:
+    """Client connections to this database other than the caller's own."""
+    return int(conn.execute("SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'").fetchone()[0])
+
+
+def write_gate(conn, versions: Sequence[int], fingerprint: str, backup_file: str, backup_sha256: str, restore_verified: bool, *, ttl_seconds: int = GATE_TTL_SECONDS) -> int:
+    """Records a gate (called by ``deploy/db.py preflight`` once the backup and the test restore have been verified)."""
+    conn.execute(GATES_DDL)
+    joined = ",".join(str(v) for v in sorted(versions))
+    row = conn.execute("INSERT INTO schema_migration_gates (versions, remaining, fingerprint, backup_file, backup_sha256, restore_verified, expires_at) "
+                       "VALUES (%s, %s, %s, %s, %s, %s, now() + make_interval(secs => %s)) RETURNING gate_id",
+                       (joined, joined, fingerprint, backup_file, backup_sha256, restore_verified, ttl_seconds)).fetchone()
+    return int(row[0])
+
+
 # --------------------------------------------------------------------------- PostgreSQL
 
 
@@ -141,7 +210,8 @@ class PostgresBackend:
             conn.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))  # other runners wait here, BEFORE anything is created:
             try:                                                        # two concurrent CREATE SCHEMA IF NOT EXISTS can collide (found by the real-database test)
                 if self.schema is not None:
-                    conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')
+                    if conn.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", (self.schema,)).fetchone() is None:  # a role without CREATE on the database may use an existing schema
+                        conn.execute(f'CREATE SCHEMA "{self.schema}"')
                     conn.execute(f'SET search_path TO "{self.schema}"')
                 yield _PostgresSession(conn)
             finally:
@@ -157,13 +227,37 @@ class _PostgresSession:
 
     def ensure_tracking_table(self) -> None:
         self.conn.execute(TRACKING_DDL)
+        self.conn.execute(GATES_DDL)  # empty unless a preflight wrote a gate; created here so its privileges are declared from the start
 
     def applied(self) -> Dict[int, Tuple[str, str]]:
         rows = self.conn.execute("SELECT version, name, checksum FROM schema_migrations ORDER BY version").fetchall()
         return {row[0]: (row[1], row[2]) for row in rows}
 
+    def _enforce_gate(self, migration: Migration) -> None:
+        """Inside the migration's transaction: lock the data tables, fingerprint them, and require a matching gate unless they are empty."""
+        conn = self.conn
+        conn.execute("SET LOCAL lock_timeout = '15s'")
+        conn.execute("LOCK TABLE documents, chunks, queries IN ACCESS EXCLUSIVE MODE")
+        fingerprint = compute_fingerprint(conn)
+        if all(entry["count"] == 0 for entry in fingerprint.values()):
+            return  # nothing to lose, established under the lock rather than assumed
+        others = other_client_sessions(conn)
+        if others:
+            raise GateRefused(f"{others} other client connection(s) are open on this database: stop the backend (and anything else using it) before migrating")
+        conn.execute(GATES_DDL)
+        row = conn.execute("SELECT gate_id, remaining, fingerprint, restore_verified, expires_at, consumed_at, now() FROM schema_migration_gates "
+                           "WHERE consumed_at IS NULL ORDER BY gate_id DESC LIMIT 1 FOR UPDATE").fetchone()
+        gate = None if row is None else {"remaining": [int(v) for v in row[1].split(",") if v], "fingerprint": row[2], "restore_verified": row[3],
+                                         "expires_at": row[4], "consumed_at": row[5]}
+        check_gate(gate, migration.version, fingerprint_digest(fingerprint), row[6] if row is not None else datetime.datetime.now(datetime.timezone.utc))
+        left = [v for v in gate["remaining"] if v != migration.version]
+        conn.execute("UPDATE schema_migration_gates SET remaining = %s, consumed_at = CASE WHEN %s THEN now() ELSE NULL END WHERE gate_id = %s",
+                     (",".join(str(v) for v in left), not left, row[0]))
+
     def apply(self, migration: Migration) -> None:
         with self.conn.transaction():  # the DDL and its tracking row commit together or not at all
+            if migration.gated:
+                self._enforce_gate(migration)
             self.conn.execute(migration.sql)
             self.conn.execute("INSERT INTO schema_migrations (version, name, checksum) VALUES (%s, %s, %s)", (migration.version, migration.name, migration.checksum))
 
@@ -179,6 +273,23 @@ def _read_applied(conn) -> Optional[Dict[int, Tuple[str, str]]]:
     except psycopg.errors.UndefinedTable:
         return None
     return {row[0]: (row[1], row[2]) for row in rows}
+
+
+def apply_grants_postgres(conninfo: str, schema: Optional[str] = None, log: Callable[[str], None] = lambda _: None) -> int:
+    """Re-asserts the privileges of ``ebr_api.roles`` on every table of the schema (run as the owner role). Returns the number of statements executed.
+    Raises ``roles.UndeclaredTable`` when the schema contains a table without declared privileges."""
+    import psycopg
+    from ebr_api import roles
+    with psycopg.connect(conninfo, autocommit=True) as conn:
+        target = _check_schema(schema) or "public"
+        conn.execute(f'SET search_path TO "{target}"')
+        tables = [row[0] for row in conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = %s", (target,)).fetchall()]
+        statements = roles.grant_statements(target, tables)
+        with conn.transaction():
+            for statement in statements:
+                conn.execute(statement)
+    log(f"privileges applied to {len(tables)} tables")
+    return len(statements)
 
 
 def status_postgres(conninfo: str, schema: Optional[str] = None, migrations: Optional[Sequence[Migration]] = None) -> Tuple[Dict[int, Tuple[str, str]], List[Migration]]:
@@ -251,6 +362,8 @@ def main(argv: Optional[Iterable[str]] = None, env: Optional[Mapping[str, str]] 
                         log(f"{'applied' if m.version in applied else 'pending':8} {m.label}")
                     return 1 if (args.check and todo) else 0
                 run((backend_factory or PostgresBackend)(conninfo, schema), migrations, log)
+                if (env.get("EBR_DB_APPLY_GRANTS") or "").strip() == "1":  # opt-in: only once the roles exist (python deploy/db.py provision-roles)
+                    apply_grants_postgres(conninfo, schema, log)
                 return 0
             except Exception as exc:  # noqa: BLE001
                 if isinstance(exc, psycopg.OperationalError) and time.monotonic() < deadline:  # includes ConnectionTimeout: the server is still starting

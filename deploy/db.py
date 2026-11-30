@@ -3,6 +3,7 @@
   The whole application (PostgreSQL + migrations + backend + Nginx frontend; only http://127.0.0.1:8080 is published):
     python deploy/db.py secret       create secrets/ebr_db_password.txt if it does not exist (git-ignored; never overwritten, never printed)
     python deploy/db.py stack-up     build the images and start the stack, waiting until every service is healthy
+    python deploy/db.py stack-up --roles   the same with compose.roles.yaml: each service uses its own least-privilege role (needs provision-roles first)
     python deploy/db.py stack-ps     show the services and their health
     python deploy/db.py stack-down   stop and remove the containers; the database volume (and so the data) is kept
     python deploy/db.py lock         regenerate requirements-api.lock (the pinned set the backend image installs) inside a clean Python container
@@ -13,6 +14,15 @@
     python deploy/db.py restore FILE --target NAME [--confirm-overwrite NAME]
                                                              restore into database NAME through a staging copy; an existing NAME is replaced (and kept
                                                              as NAME_before_<stamp>) only when you repeat its name; see docs/BACKUP-RECOVERY.md
+
+  PostgreSQL roles (change CLUSTER-WIDE roles: refused on the default project "ebr" unless --production; see deploy/roles_cli.py):
+    python deploy/db.py secret --roles                       create the four role password files (never overwritten, never printed)
+    python deploy/db.py provision-roles [--dry-run] [--reset-passwords] [--production]
+    python deploy/db.py apply-grants [--production]          re-apply the privileges after a migration or a restore
+
+  Migrations that move existing data (0004, 0005) need a verified backup first; the runner refuses without it (see deploy/preflight.py):
+    python deploy/db.py preflight [--production] [--bootstrap]   stop the backend, then: check, back up, test-restore, write a 15-minute single-use gate
+    python deploy/db.py verify-migration                        read-only: confirm nothing was lost or added and the schema is as promised
 
   Deployment smoke checks (what CI runs against the production stack):
     python deploy/db.py smoke [--write]     verify ports, headers, guards, hardening and secrets; --write also adds, restarts-over and removes one test document
@@ -39,6 +49,8 @@ from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import backup as backup_tools  # noqa: E402  (deploy/backup.py)
+import roles_cli as roles_tools  # noqa: E402  (deploy/roles_cli.py)
+import preflight as preflight_tools  # noqa: E402  (deploy/preflight.py)
 import smoke as smoke_tools  # noqa: E402  (deploy/smoke.py)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -106,14 +118,16 @@ def docker_compose(*args):
     return subprocess.call([exe, "compose", *args], cwd=ROOT, env=env)
 
 
-def container_exec(args, stdin_path=None, stdin_text=None, stdout_path=None):
+def container_exec(args, stdin_path=None, stdin_text=None, stdout_path=None, extra_env=None):
     """Runs one client program (pg_dump, pg_restore, psql) inside the running postgres container. Returns (returncode, stdout text, stderr text).
-    Inside the container the local socket is trusted, so no password is needed or passed. Binary data (dumps) goes through files, never through text."""
+    Inside the container the local socket is trusted, so no password is needed or passed. Binary data (dumps) goes through files, never through text.
+    ``extra_env`` (a dict, e.g. PGPASSWORD for the least-privilege backup role over TCP) is handed to the container by NAME only (``-e NAME``): the value travels in this
+    process's environment and never appears in the command line."""
     exe = docker_exe()
     if exe is None:
         return 2, "", "Docker is not installed or not on PATH"
-    env = {**os.environ, "PATH": os.path.dirname(exe) + os.pathsep + os.environ.get("PATH", "")}
-    command = [exe, "compose", *STACK_FILES, "exec", "-T", "postgres", *args]
+    env = {**os.environ, **(extra_env or {}), "PATH": os.path.dirname(exe) + os.pathsep + os.environ.get("PATH", "")}
+    command = [exe, "compose", *STACK_FILES, "exec", "-T", *[part for name in (extra_env or {}) for part in ("-e", name)], "postgres", *args]
     stdin_handle = open(stdin_path, "rb") if stdin_path else None
     stdout_handle = open(stdout_path, "wb") if stdout_path else subprocess.PIPE
     try:
@@ -167,6 +181,10 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     command = argv[0] if argv else "help"
     cfg = settings()
+    if command == "secret" and "--roles" in argv[1:]:
+        return roles_tools.cli("secret", argv[1:], container_exec, cfg, make_secret=make_secret)
+    if command in ("provision-roles", "apply-grants"):
+        return roles_tools.cli(command, argv[1:], container_exec, cfg)
     if command == "secret":
         created = make_secret(cfg["EBR_DB_PASSWORD_FILE"])
         print(("created " if created else "already exists, left unchanged: ") + os.path.relpath(cfg["EBR_DB_PASSWORD_FILE"], ROOT))
@@ -176,6 +194,12 @@ def main(argv=None):
             make_secret()  # the default location only; a file you point EBR_DB_PASSWORD_FILE at is yours to create
         if command == "up":
             return docker_compose(*DEV_FILES, "up", "-d", "--wait", "postgres")
+        if "--roles" in argv[1:]:
+            missing = [roles_tools.roles.SECRET_FILES[r] for r in ("ebr_migrator", "ebr_runtime") if not os.path.exists(roles_tools.secret_path(r))]
+            if missing:
+                print(f"missing {', '.join(missing)}: run `python deploy/db.py secret --roles` and `python deploy/db.py provision-roles` first (the services log in with these roles)", file=sys.stderr)
+                return 2
+            return docker_compose(*STACK_FILES, "-f", "compose.roles.yaml", "up", "-d", "--build", "--wait")
         return docker_compose(*STACK_FILES, "up", "-d", "--build", "--wait")
     if command == "stack-ps":
         return docker_compose(*STACK_FILES, "ps", "-a")
@@ -183,6 +207,12 @@ def main(argv=None):
         return docker_compose(*DEV_FILES, "down")  # never -v: the database volume is kept
     if command == "lock":
         return make_lock()
+    if command in ("preflight", "verify-migration"):
+        return preflight_tools.cli(command, argv[1:], container_exec, cfg)
+    if command == "migrate" and roles_tools.refuse_production(argv[1:]):
+        print("refusing to migrate the default Compose project 'ebr' (the real data) from here: use `python deploy/db.py preflight --production`, stop the backend, "
+              "and run the migrations through the stack's migrate step, or pass --production if you really mean it. For development use COMPOSE_PROJECT_NAME=ebrdev.", file=sys.stderr)
+        return 2
     if command in ("migrate", "status"):
         return subprocess.call([sys.executable, "-m", "ebr_api.migrate", "up" if command == "migrate" else "status"], cwd=ROOT, env=child_env(cfg))
     if command == "test":
@@ -191,8 +221,12 @@ def main(argv=None):
             return 2
         env = child_env(cfg)
         env["EBR_TEST_POSTGRES_URL"] = test_url(cfg)
+        if roles_tools.project_name(os.environ) != roles_tools.PRODUCTION_PROJECT:
+            env["EBR_TEST_ALLOW_ROLE_CHANGES"] = "1"  # an isolated project has its own volume, so changing its roles is harmless; the default project never gets this
         return subprocess.call([sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", "-W", "ignore",
-                                "tests/unit/test_store_backends.py", "tests/unit/test_migrations.py", "tests/unit/test_backup_restore.py"], cwd=ROOT, env=env)
+                                "tests/unit/test_store_backends.py", "tests/unit/test_migrations.py", "tests/unit/test_migration_gates.py", "tests/unit/test_backup_restore.py",
+                                "tests/unit/test_workspace_isolation.py", "tests/unit/test_roles.py", "tests/unit/test_auth_store.py", "tests/unit/test_multiuser_postgres.py",
+                                "tests/unit/test_backup_erasure.py", "tests/unit/test_preflight.py"], cwd=ROOT, env=env)
     if command in ("backup", "backups", "restore"):
         return backup_tools.cli(command, argv[1:], container_exec, cfg)
     if command == "smoke":

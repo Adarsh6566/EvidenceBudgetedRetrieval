@@ -72,7 +72,7 @@ def test_the_scripted_questions_never_contain_internal_terms():
 def test_a_current_hardened_fresh_server_passes_verification_and_reports_its_version(tmp_path):
     client = app_client(tmp_path)
     health = client.get("/health").json()
-    assert health["api_version"] == API_VERSION == "0.2.0" and health["protections"] == list(PROTECTIONS)
+    assert health["api_version"] == API_VERSION == "0.3.0" and health["protections"] == list(PROTECTIONS)
     assert D.verify_server(client, health) == []
 
 

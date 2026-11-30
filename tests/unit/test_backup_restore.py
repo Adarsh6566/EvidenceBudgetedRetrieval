@@ -21,6 +21,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "deploy"))
 import backup as B  # noqa: E402
 
+LEGACY = "w_" + "0" * 32  # the reserved workspace every pre-existing row belongs to
+
 
 def load_db_helper():
     spec = importlib.util.spec_from_file_location("deploy_db_backup", os.path.join(ROOT, "deploy", "db.py"))
@@ -36,8 +38,9 @@ class Fake:
         self.calls, self.exists, self.connections, self.dump_bytes, self.counts, self.fail, self.interrupt_on = [], exists, connections, dump_bytes, counts, fail, interrupt_on
         self.swap = None
 
-    def __call__(self, args, stdin_path=None, stdin_text=None, stdout_path=None):
+    def __call__(self, args, stdin_path=None, stdin_text=None, stdout_path=None, extra_env=None):
         self.calls.append(list(args))
+        self.envs = getattr(self, "envs", []) + [extra_env]
         joined = " ".join(args)
         if self.interrupt_on and self.interrupt_on in joined:
             raise KeyboardInterrupt
@@ -53,9 +56,16 @@ class Fake:
             return 0, "", ""
         if args[0] == "psql":
             if stdin_text is not None:
-                self.swap = stdin_text
+                if "RENAME TO" in stdin_text:
+                    self.swap = stdin_text
+                else:
+                    self.scripts = getattr(self, "scripts", []) + [stdin_text]
                 return 0, "", ""
             sql = args[-1]
+            if "md5(string_agg" in sql:
+                return 0, "documents|1|aaa\nchunks|2|bbb\nqueries|3|ccc", ""
+            if sql.startswith("SELECT coalesce(string_agg(version"):
+                return 0, "1,2", ""
             if "to_regclass" in sql:
                 return 0, "", ""
             if "FROM pg_database" in sql:
@@ -275,12 +285,12 @@ def lab(tmp_path):
     with psycopg.connect(url_for(src), autocommit=True) as conn:
         for i in range(3):
             long_text = f"Document {i} ünïcødé ✓ " + ("evidence " * 4000)
-            conn.execute("INSERT INTO documents VALUES (%s,'docs',%s,'undated',%s,%s,'2026-11-10T00:00:00+00:00')", (f"d_{i:012d}", f"Title {i}", long_text, f"{i:064d}"))
+            conn.execute("INSERT INTO documents (workspace_id,doc_id,source,title,visible_date,text,text_sha256,created_at) VALUES (%s,%s,'docs',%s,'undated',%s,%s,'2026-11-10T00:00:00+00:00')", (LEGACY, f"d_{i:012d}", f"Title {i}", long_text, f"{i:064d}"))
             for j in range(2):
-                conn.execute("INSERT INTO chunks VALUES (%s,%s,%s,'docs',%s,%s)", (f"c_{i}_{j}", f"d_{i:012d}", j, f"Header {j}", f"Chunk text {i}-{j} ✓"))
+                conn.execute("INSERT INTO chunks (workspace_id,chunk_id,doc_id,ordinal,source,header,text) VALUES (%s,%s,%s,%s,'docs',%s,%s)", (LEGACY, f"c_{i}_{j}", f"d_{i:012d}", j, f"Header {j}", f"Chunk text {i}-{j} ✓"))
         for q in range(2):
-            conn.execute("INSERT INTO queries (created_at,question,policy,corpus_version,model_config,response_type,abstention_category,response_json) "
-                         "VALUES ('2026-11-10T00:00:00+00:00',%s,'hybrid-k3-suff','abc','{}','answer',NULL,'{\"a\": 1}')", (f"What is {q}?",))
+            conn.execute("INSERT INTO queries (workspace_id,created_at,question,policy,corpus_version,model_config,response_type,abstention_category,response_json) "
+                         "VALUES (%s,'2026-11-10T00:00:00+00:00',%s,'hybrid-k3-suff','abc','{}','answer',NULL,'{\"a\": 1}')", (LEGACY, f"What is {q}?"))
     cfg = db.settings()
     box = type("Lab", (), {})()
     box.tag, box.src, box.user, box.exec, box.dir = tag, src, cfg["EBR_DB_USER"], db.container_exec, str(tmp_path / "backups")
@@ -299,13 +309,13 @@ def test_a_full_backup_and_restore_reproduces_documents_chunks_queries_and_migra
     path, size, digest = B.backup(lab.exec, lab.src, lab.user, lab.dir)
     assert size > 0 and os.path.dirname(path) == lab.dir
     report = B.restore(lab.exec, path, lab.tag + "_copy", lab.user)
-    assert report["counts"] == {"documents": 3, "chunks": 6, "queries": 2, "migrations": 2, "migration_versions": "1,2"} and report["kept_previous_as"] is None
+    assert report["counts"] == {"documents": 3, "chunks": 6, "queries": 2, "migrations": 5, "migration_versions": "1,2,3,4,5"} and report["kept_previous_as"] is None
     original, restored = lab.snapshot(lab.src), lab.snapshot(lab.tag + "_copy")
     assert restored == original  # every row of every table, including the migration checksums
     import psycopg
     with psycopg.connect(url_for(lab.tag + "_copy"), autocommit=True) as conn:
-        new_id = conn.execute("INSERT INTO queries (created_at,question,policy,corpus_version,model_config,response_type,response_json) "
-                              "VALUES ('x','q','p','c','{}','answer','{}') RETURNING query_id").fetchone()[0]
+        new_id = conn.execute("INSERT INTO queries (workspace_id,created_at,question,policy,corpus_version,model_config,response_type,response_json) "
+                              "VALUES (%s,'x','q','p','c','{}','answer','{}') RETURNING query_id", (LEGACY,)).fetchone()[0]
         assert new_id == 3  # the identity sequence continued where it left off
         conn.execute("DELETE FROM documents WHERE doc_id = 'd_000000000000'")
         assert conn.execute("SELECT count(*) FROM chunks").fetchone()[0] == 4  # foreign key cascade survived
@@ -321,7 +331,7 @@ def test_overwriting_needs_confirmation_keeps_the_previous_copy_and_replaces_the
     B.restore(lab.exec, path, target, lab.user)
     with psycopg.connect(url_for(target), autocommit=True) as conn:
         conn.execute("DELETE FROM documents")
-        conn.execute("INSERT INTO documents VALUES ('d_changed','docs','Changed','undated','changed','0','2026-11-10T00:00:00+00:00')")
+        conn.execute("INSERT INTO documents (workspace_id,doc_id,source,title,visible_date,text,text_sha256,created_at) VALUES (%s,'d_changed','docs','Changed','undated','changed','0','2026-11-10T00:00:00+00:00')", (LEGACY,))
     changed = lab.snapshot(target)
     with pytest.raises(B.ConfirmationRequired):
         B.restore(lab.exec, path, target, lab.user)

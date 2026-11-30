@@ -5,6 +5,7 @@ Without it they are reported as skipped with the reason "BLOCKED: ..." (run ``py
 Everything else here (interface parity, selection, configuration, parameterised SQL, lazy driver import) needs no server.
 """
 
+import datetime
 import inspect
 import json
 import os
@@ -17,6 +18,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import api_support as A
+import legacy_sqlite_schema as OLD
+from ebr_api import ids as IDS
 from ebr_api import ingest as IN
 from ebr_api import migrate as MG
 from ebr_api import postgres_store as PGS
@@ -29,15 +32,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CODE = os.path.join(os.path.dirname(os.path.dirname(HERE)), "code")
 
 
+NOW = datetime.datetime(2026, 11, 11, 12, 0, tzinfo=datetime.timezone.utc)  # fixed, so the 30-day retention never makes these tests age
+W = IDS.LEGACY_WORKSPACE_ID
+
+
 @pytest.fixture(params=["sqlite", pytest.param("postgresql", marks=pytest.mark.skipif(not PG_URL, reason=BLOCKED))])
 def store(request, tmp_path):
     if request.param == "sqlite":
-        yield ST.SqliteStore(str(tmp_path / "s.sqlite3"))
+        yield ST.SqliteStore(str(tmp_path / "s.sqlite3"), now=lambda: NOW)
         return
     import psycopg
     schema = "t_" + uuid.uuid4().hex[:12]
     MG.apply_postgres(PG_URL, schema)  # the schema is owned by the migrations, not by the store
-    pg = PGS.PostgresStore(PG_URL, schema=schema)
+    pg = PGS.PostgresStore(PG_URL, schema=schema, now=lambda: NOW)
     try:
         yield pg
     finally:
@@ -53,21 +60,22 @@ def prepared(title="Orion Gateway", text=A.ORION, **kw):
 
 
 def test_a_new_store_is_empty(store):
-    assert store.counts() == {"documents": 0, "chunks": 0, "queries": 0}
-    assert store.documents() == [] and store.public_chunks() == [] and store.titles() == {} and store.query(1) is None and store.document("d_000000000000") is None
+    assert store.counts(workspace_id=W) == {"documents": 0, "chunks": 0, "queries": 0}
+    assert store.documents(workspace_id=W) == [] and store.public_chunks(workspace_id=W) == [] and store.titles(workspace_id=W) == {}
+    assert store.query(1, workspace_id=W) is None and store.document("d_000000000000", workspace_id=W) is None
 
 
 def test_a_document_round_trips_and_adding_it_again_changes_nothing(store):
     doc, chunks = prepared()
-    assert store.add_document(doc, chunks) is True
-    assert store.add_document(doc, chunks) is False
-    assert store.counts() == {"documents": 1, "chunks": len(chunks), "queries": 0}
-    (listed,) = store.documents()
+    assert store.add_document(doc, chunks, workspace_id=W) is True
+    assert store.add_document(doc, chunks, workspace_id=W) is False
+    assert store.counts(workspace_id=W) == {"documents": 1, "chunks": len(chunks), "queries": 0}
+    (listed,) = store.documents(workspace_id=W)
     assert listed == {"doc_id": doc["doc_id"], "source": "docs", "title": "Orion Gateway", "visible_date": "undated", "text_sha256": doc["text_sha256"],
                       "created_at": "2026-11-10T00:00:00+00:00", "chunks": len(chunks)}
-    assert store.document(doc["doc_id"]) == {k: listed[k] for k in ("doc_id", "source", "title", "visible_date", "text_sha256", "created_at")}
-    assert "text" not in store.document(doc["doc_id"]) and isinstance(listed["chunks"], int)
-    assert store.titles() == {doc["doc_id"]: "Orion Gateway"}
+    assert store.document(doc["doc_id"], workspace_id=W) == {k: listed[k] for k in ("doc_id", "source", "title", "visible_date", "text_sha256", "created_at")}
+    assert "text" not in store.document(doc["doc_id"], workspace_id=W) and isinstance(listed["chunks"], int)
+    assert store.titles(workspace_id=W) == {doc["doc_id"]: "Orion Gateway"}
 
 
 def test_public_chunks_are_exactly_the_five_public_fields_sorted_by_id_and_verbatim(store):
@@ -75,8 +83,8 @@ def test_public_chunks_are_exactly_the_five_public_fields_sorted_by_id_and_verba
     first, chunks_a = prepared("Many", text, max_tokens=8)
     second, chunks_b = prepared("Orion Gateway")
     for doc, chunks in ((first, chunks_a), (second, chunks_b)):
-        store.add_document(doc, chunks)
-    public = store.public_chunks()
+        store.add_document(doc, chunks, workspace_id=W)
+    public = store.public_chunks(workspace_id=W)
     assert len(public) == len(chunks_a) + len(chunks_b) and len(chunks_a) > 1
     assert all(sorted(c) == ["chunk_id", "doc_id", "header", "source", "text"] for c in public)
     assert [c["chunk_id"] for c in public] == sorted(c["chunk_id"] for c in public)
@@ -87,62 +95,66 @@ def test_public_chunks_are_exactly_the_five_public_fields_sorted_by_id_and_verba
 def test_documents_are_listed_in_id_order(store):
     docs = [prepared(f"Doc {i}", f"The deployment region of Entity{i} is r-{i}.") for i in range(6)]
     for doc, chunks in docs:
-        store.add_document(doc, chunks)
-    ids = [d["doc_id"] for d in store.documents()]
-    assert ids == sorted(ids) == sorted(doc["doc_id"] for doc, _ in docs)
+        store.add_document(doc, chunks, workspace_id=W)
+    listed = [d["doc_id"] for d in store.documents(workspace_id=W)]
+    assert listed == sorted(listed) == sorted(doc["doc_id"] for doc, _ in docs)
 
 
 def test_deleting_a_document_removes_its_chunks_and_nothing_else(store):
     (a, ca), (b, cb) = prepared("Orion Gateway"), prepared("Quartz Ledger", A.QUARTZ)
-    store.add_document(a, ca)
-    store.add_document(b, cb)
-    assert store.delete_document(a["doc_id"]) is True and store.delete_document(a["doc_id"]) is False
-    assert store.counts() == {"documents": 1, "chunks": len(cb), "queries": 0}
-    assert {c["doc_id"] for c in store.public_chunks()} == {b["doc_id"]} and store.titles() == {b["doc_id"]: "Quartz Ledger"}
-    assert store.delete_document("x'); DROP TABLE documents;--") is False and store.counts()["documents"] == 1
+    store.add_document(a, ca, workspace_id=W)
+    store.add_document(b, cb, workspace_id=W)
+    assert store.delete_document(a["doc_id"], workspace_id=W) is True and store.delete_document(a["doc_id"], workspace_id=W) is False
+    assert store.counts(workspace_id=W) == {"documents": 1, "chunks": len(cb), "queries": 0}
+    assert {c["doc_id"] for c in store.public_chunks(workspace_id=W)} == {b["doc_id"]} and store.titles(workspace_id=W) == {b["doc_id"]: "Quartz Ledger"}
+    assert store.delete_document("x'); DROP TABLE documents;--", workspace_id=W) is False and store.counts(workspace_id=W)["documents"] == 1
 
 
 def test_unicode_quotes_and_long_text_are_stored_exactly(store):
     title = "Café Gateway's “plan” ✓ — 日本語"
     text = "The deployment region of Café Gateway is eu-1.\n\n" + ("Ünïcode ✓ line with 'quotes' and \"doubles\". " * 40)
     doc, chunks = prepared(title, text)
-    store.add_document(doc, chunks)
-    assert store.titles()[doc["doc_id"]] == title
-    assert "".join(c["text"] for c in store.public_chunks()).replace("\n", "") != "" and all(c["text"] in text for c in store.public_chunks())
+    store.add_document(doc, chunks, workspace_id=W)
+    assert store.titles(workspace_id=W)[doc["doc_id"]] == title
+    assert "".join(c["text"] for c in store.public_chunks(workspace_id=W)).replace("\n", "") != "" and all(c["text"] in text for c in store.public_chunks(workspace_id=W))
+
+
+def record_of(**kw):
+    return {"question": "q", "policy": "p", "corpus_version": "v", "model": {}, "response_type": "answer", **kw}
 
 
 def test_queries_get_increasing_ids_and_round_trip_with_their_stored_json(store):
     record = {"question": "What is the region of Café?", "policy": "budgeted", "corpus_version": "v1", "model": {"model_id": "m", "params": {"think": "off"}},
               "response_type": "abstain", "abstention": {"category": "no_evidence", "evidence_based": True}, "citations": [{"chunk_text": "kept ✓"}],
               "usage": {"model_calls": 3}, "values": []}
-    first = store.add_query("2026-11-10T01:00:00+00:00", record)
-    second = store.add_query("2026-11-10T02:00:00+00:00", {**record, "response_type": "answer", "abstention": None, "values": ["x"]})
+    first = store.add_query("2026-11-10T01:00:00+00:00", record, workspace_id=W, user_id=None)
+    second = store.add_query("2026-11-10T02:00:00+00:00", {**record, "response_type": "answer", "abstention": None, "values": ["x"]}, workspace_id=W, user_id=None)
     assert (first, second) == (1, 2) and isinstance(first, int)
-    got = store.query(first)
+    got = store.query(first, workspace_id=W)
     assert got == {**record, "query_id": first, "created_at": "2026-11-10T01:00:00+00:00"}
-    assert store.query(second)["values"] == ["x"] and store.query(second)["abstention"] is None
-    assert store.query(3) is None and store.counts()["queries"] == 2
+    assert store.query(second, workspace_id=W)["values"] == ["x"] and store.query(second, workspace_id=W)["abstention"] is None
+    assert store.query(3, workspace_id=W) is None and store.counts(workspace_id=W)["queries"] == 2
 
 
 def test_query_records_survive_deleting_every_document(store):
     doc, chunks = prepared()
-    store.add_document(doc, chunks)
-    qid = store.add_query("t", {"question": "q", "policy": "p", "corpus_version": "v", "model": {}, "response_type": "answer", "citations": [{"chunk_text": "cited text"}]})
-    store.delete_document(doc["doc_id"])
-    assert store.query(qid)["citations"] == [{"chunk_text": "cited text"}] and store.counts() == {"documents": 0, "chunks": 0, "queries": 1}
+    store.add_document(doc, chunks, workspace_id=W)
+    qid = store.add_query("2026-11-10T00:00:00+00:00", record_of(citations=[{"chunk_text": "cited text", "doc_id": doc["doc_id"]}]), workspace_id=W, user_id=None)
+    store.delete_document(doc["doc_id"], workspace_id=W)
+    assert store.query(qid, workspace_id=W)["citations"][0]["chunk_text"] == "cited text" and store.counts(workspace_id=W) == {"documents": 0, "chunks": 0, "queries": 1}
 
 
 def test_the_large_query_id_range_the_api_allows_is_safe(store):
-    assert store.query(2**63 - 1) is None
+    assert store.query(2**63 - 1, workspace_id=W) is None
 
 
 def test_a_failed_add_document_rolls_back_completely(store):
     doc, chunks = prepared()
     broken = [dict(chunks[0]), dict(chunks[0])]  # the same chunk id twice violates the primary key
     with pytest.raises(Exception):
-        store.add_document(doc, broken)
-    assert store.counts() == {"documents": 0, "chunks": 0, "queries": 0}
-    assert store.add_document(doc, chunks) is True  # the id is still free
+        store.add_document(doc, broken, workspace_id=W)
+    assert store.counts(workspace_id=W) == {"documents": 0, "chunks": 0, "queries": 0}
+    assert store.add_document(doc, chunks, workspace_id=W) is True  # the id is still free
 
 
 def test_the_whole_api_flow_behaves_the_same_on_this_store(store):
@@ -165,32 +177,43 @@ def test_the_whole_api_flow_behaves_the_same_on_this_store(store):
 
 def test_a_second_store_object_on_the_same_database_sees_the_same_data(store, tmp_path):
     doc, chunks = prepared()
-    store.add_document(doc, chunks)
+    store.add_document(doc, chunks, workspace_id=W)
     if store.backend == "sqlite":
         again = ST.SqliteStore(store.path)
     else:
         again = PGS.PostgresStore(PG_URL, schema=store._schema)
-    assert again.documents() == store.documents() and again.public_chunks() == store.public_chunks()
+    assert again.documents(workspace_id=W) == store.documents(workspace_id=W) and again.public_chunks(workspace_id=W) == store.public_chunks(workspace_id=W)
 
 
 # --------------------------------------------------------------------------- the two stores have one interface (no server needed)
 
 
 def test_both_stores_expose_the_same_methods_with_the_same_signatures():
-    for name in ST.STORE_INTERFACE:
+    everything = ST.STORE_INTERFACE + ST.WORKSPACE_METHODS + ST.ADMIN_METHODS + ST.AUTH_METHODS
+    for name in everything:
         sqlite_sig = inspect.signature(getattr(ST.SqliteStore, name))
         pg_sig = inspect.signature(getattr(PGS.PostgresStore, name))
         assert list(sqlite_sig.parameters) == list(pg_sig.parameters), name
+        assert [(n, p.kind, p.default) for n, p in sqlite_sig.parameters.items()] == [(n, p.kind, p.default) for n, p in pg_sig.parameters.items()], name
     public = lambda cls: {n for n, v in vars(cls).items() if callable(v) and not n.startswith("_")}  # noqa: E731
-    assert public(PGS.PostgresStore) == set(ST.STORE_INTERFACE) and public(ST.SqliteStore) == set(ST.STORE_INTERFACE)
+    assert public(PGS.PostgresStore) == set(everything) and public(ST.SqliteStore) == set(everything)
     assert ST.SqliteStore.backend == "sqlite" and PGS.PostgresStore.backend == "postgresql"
+
+
+def test_every_workspace_method_requires_the_workspace_as_a_keyword_without_a_default():
+    for cls in (ST.SqliteStore, PGS.PostgresStore):
+        for name in ST.STORE_INTERFACE + ST.WORKSPACE_METHODS:
+            parameter = inspect.signature(getattr(cls, name)).parameters["workspace_id"]
+            assert parameter.kind is inspect.Parameter.KEYWORD_ONLY and parameter.default is inspect.Parameter.empty, (cls.__name__, name)
+        for name in ST.ADMIN_METHODS:
+            assert "workspace_id" not in inspect.signature(getattr(cls, name)).parameters or name == "purge_workspace"
 
 
 def test_the_service_uses_only_the_documented_store_interface():
     source = open(os.path.join(CODE, "ebr_api", "service.py"), encoding="utf-8").read()
     import re
     used = set(re.findall(r"self\.store\.(\w+)\(", source))
-    assert used and used <= set(ST.STORE_INTERFACE)
+    assert used and used <= set(ST.STORE_INTERFACE) | set(ST.WORKSPACE_METHODS)
 
 
 # --------------------------------------------------------------------------- backward compatibility (SQLite)
@@ -198,25 +221,6 @@ def test_the_service_uses_only_the_documented_store_interface():
 
 def test_the_historical_store_name_and_defaults_still_work(tmp_path):
     assert ST.Store is ST.SqliteStore and ST.DEFAULT_DB == os.path.join("data", "app", "ebr_api.sqlite3")
-
-
-def test_a_database_created_by_the_previous_version_opens_unchanged_and_is_not_altered(tmp_path):
-    old_schema = ST.SCHEMA  # the schema text is byte-for-byte what the previous version used
-    path = str(tmp_path / "old.sqlite3")
-    db = sqlite3.connect(path)
-    db.executescript(old_schema)
-    doc, chunks = prepared()
-    db.execute("INSERT INTO documents VALUES (:doc_id, :source, :title, :visible_date, :text, :text_sha256, :created_at)", doc)
-    db.executemany("INSERT INTO chunks VALUES (:chunk_id, :doc_id, :ordinal, :source, :header, :text)", chunks)
-    db.execute("INSERT INTO queries (created_at, question, policy, corpus_version, model_config, response_type, abstention_category, response_json) VALUES "
-               "('t', 'q', 'p', 'v', '{}', 'answer', NULL, ?)", (json.dumps({"question": "q", "policy": "p", "corpus_version": "v", "model": {}, "response_type": "answer"}),))
-    db.commit()
-    db.close()
-    before = open(path, "rb").read()
-    store = ST.open_store(path)
-    assert store.counts() == {"documents": 1, "chunks": len(chunks), "queries": 1} and store.query(1)["question"] == "q" and store.documents()[0]["doc_id"] == doc["doc_id"]
-    assert open(path, "rb").read() == before  # opening and reading changed nothing
-    assert store.add_query("t2", {"question": "q2", "policy": "p", "corpus_version": "v", "model": {}, "response_type": "answer"}) == 2  # ids continue
 
 
 # --------------------------------------------------------------------------- selection from the environment
@@ -268,7 +272,7 @@ def test_the_password_file_wins_over_the_variable_and_a_trailing_newline_is_remo
 
 
 def test_the_postgres_driver_is_never_imported_for_sqlite_use(tmp_path):
-    code = ("import sys; sys.path.insert(0, sys.argv[1]); from ebr_api.store import open_store; s = open_store(sys.argv[2], {}); s.counts(); "
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from ebr_api.store import open_store; s = open_store(sys.argv[2], {}); s.counts(workspace_id='w_' + '0' * 32); "
             "assert 'psycopg' not in sys.modules and 'ebr_api.postgres_store' not in sys.modules, sorted(m for m in sys.modules if 'psycopg' in m or 'postgres' in m); print('ok')")
     result = subprocess.run([sys.executable, "-I", "-c", code, CODE, str(tmp_path / "lazy.sqlite3")], capture_output=True, text=True)
     assert result.returncode == 0 and result.stdout.strip() == "ok", result.stderr
@@ -340,30 +344,31 @@ def fake_pg(monkeypatch, script=()):
 
 
 def test_postgres_statements_are_parameterised_and_values_never_appear_in_sql_text(monkeypatch):
-    log = fake_pg(monkeypatch, [("ON CONFLICT", FakeCursor([{"doc_id": "x"}])), ("RETURNING query_id", FakeCursor([{"query_id": 7}])), ("DELETE", FakeCursor(rowcount=1))])
+    log = fake_pg(monkeypatch, [("FROM workspaces", FakeCursor([(1,)])), ("ON CONFLICT", FakeCursor([{"doc_id": "x"}])), ("RETURNING query_id", FakeCursor([{"query_id": 7}])),
+                                ("DELETE", FakeCursor(rowcount=1))])
     store = PGS.PostgresStore("host=h")
     doc, chunks = prepared("Evil'; DROP TABLE documents;--", "The deployment region of Evil Node is e-1.")
-    assert store.add_document(doc, chunks) is True
-    assert store.add_query("t", {"question": "q'; --", "policy": "p", "corpus_version": "v", "model": {}, "response_type": "answer"}) == 7
-    assert store.delete_document("x'; DROP TABLE chunks;--") is True
+    assert store.add_document(doc, chunks, workspace_id=W) is True
+    assert store.add_query("t", {"question": "q'; --", "policy": "p", "corpus_version": "v", "model": {}, "response_type": "answer"}, workspace_id=W, user_id=None) == 7
+    assert store.delete_document("x'; DROP TABLE chunks;--", workspace_id=W) is True
     sql_text = "\n".join(entry[1] for entry in log if entry[1])
     for hostile in ("DROP TABLE documents;--", "q'; --", "DROP TABLE chunks;--"):
         assert hostile not in sql_text
     insert = next(e for e in log if e[0] == "execute" and "INSERT INTO documents" in e[1])
-    assert "ON CONFLICT (doc_id) DO NOTHING RETURNING doc_id" in insert[1] and insert[2]["title"] == "Evil'; DROP TABLE documents;--"
+    assert "ON CONFLICT (workspace_id, doc_id) DO NOTHING RETURNING doc_id" in insert[1] and insert[2]["workspace_id"] == W and insert[2]["title"] == "Evil'; DROP TABLE documents;--"
     assert any(e[0] == "executemany" and "INSERT INTO chunks" in e[1] for e in log)
     assert all(e[0] != "execute" or "%s" in e[1] or "%(" in e[1] or e[2] is None for e in log)
 
 
 def test_a_conflicting_postgres_insert_stores_no_chunks_and_returns_false(monkeypatch):
-    log = fake_pg(monkeypatch, [("ON CONFLICT", FakeCursor([]))])
+    log = fake_pg(monkeypatch, [("FROM workspaces", FakeCursor([(1,)])), ("ON CONFLICT", FakeCursor([]))])
     store = PGS.PostgresStore("host=h")
     doc, chunks = prepared()
-    assert store.add_document(doc, chunks) is False
+    assert store.add_document(doc, chunks, workspace_id=W) is False
     assert not any(e[0] == "executemany" for e in log)
 
 
-def test_the_postgres_schema_matches_the_sqlite_columns():
+def test_the_first_migration_still_matches_the_first_sqlite_layout():
     import re
     def columns(sql):
         out = {}
@@ -371,8 +376,31 @@ def test_the_postgres_schema_matches_the_sqlite_columns():
             out[table] = [part.strip().split()[0] for part in re.split(r",\s*(?![^()]*\))", body) if part.strip()]
         return out
     initial = MG.load_migrations()[0].sql
-    assert columns(initial) == columns(ST.SCHEMA)
+    assert columns(initial) == columns(OLD.OLD_SCHEMA)
     assert "GENERATED ALWAYS AS IDENTITY" in initial and "AUTOINCREMENT" not in initial
+
+
+@pytest.mark.skipif(not PG_URL, reason=BLOCKED)
+def test_the_final_postgres_schema_and_the_final_sqlite_schema_have_the_same_tables_and_columns(tmp_path):
+    import psycopg
+    schema = "p_" + uuid.uuid4().hex[:12]
+    MG.apply_postgres(PG_URL, schema)
+    try:
+        with psycopg.connect(PG_URL, autocommit=True) as db:
+            rows = db.execute("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = %s", (schema,)).fetchall()
+        pg = {}
+        for table, column in rows:
+            pg.setdefault(table, set()).add(column)
+        pg.pop("schema_migrations", None)
+        pg.pop("schema_migration_gates", None)
+    finally:
+        with psycopg.connect(PG_URL, autocommit=True) as db:
+            db.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+    store = ST.SqliteStore(str(tmp_path / "fresh.sqlite3"))
+    with sqlite3.connect(store.path) as db:
+        names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+        lite = {n: {r[1] for r in db.execute(f"PRAGMA table_info({n})")} for n in names}
+    assert pg == lite
 
 
 def test_the_postgres_store_refuses_odd_schema_names_and_hides_the_connection_string(monkeypatch):

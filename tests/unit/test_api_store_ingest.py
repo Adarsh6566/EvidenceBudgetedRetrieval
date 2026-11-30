@@ -8,6 +8,7 @@ import api_support as A
 from ebr.common import ids
 from ebr.systems.index import Index
 from ebr_api import ingest as IN
+from ebr_api.ids import LEGACY_WORKSPACE_ID as W
 from ebr_api.store import Store
 
 
@@ -47,30 +48,30 @@ def test_invalid_documents_are_rejected(kwargs):
 def test_the_store_round_trips_documents_and_exposes_exactly_the_public_chunk_fields(tmp_path):
     store = Store(str(tmp_path / "s.sqlite3"))
     doc, chunks = IN.prepare_document("Orion Gateway", A.ORION, created_at="t0")
-    assert store.add_document(doc, chunks) is True and store.add_document(doc, chunks) is False
-    assert store.counts() == {"documents": 1, "chunks": len(chunks), "queries": 0}
-    public = store.public_chunks()
+    assert store.add_document(doc, chunks, workspace_id=W) is True and store.add_document(doc, chunks, workspace_id=W) is False
+    assert store.counts(workspace_id=W) == {"documents": 1, "chunks": len(chunks), "queries": 0}
+    public = store.public_chunks(workspace_id=W)
     assert all(sorted(c) == ["chunk_id", "doc_id", "header", "source", "text"] for c in public)
     Index(public)  # the research core's index accepts them unchanged
-    assert store.documents()[0]["chunks"] == len(chunks) and store.titles() == {doc["doc_id"]: "Orion Gateway"}
-    assert "text" not in store.document(doc["doc_id"])  # the listing never returns the full text
-    assert store.delete_document(doc["doc_id"]) is True and store.delete_document(doc["doc_id"]) is False
-    assert store.counts() == {"documents": 0, "chunks": 0, "queries": 0}  # chunks go with their document
+    assert store.documents(workspace_id=W)[0]["chunks"] == len(chunks) and store.titles(workspace_id=W) == {doc["doc_id"]: "Orion Gateway"}
+    assert "text" not in store.document(doc["doc_id"], workspace_id=W)  # the listing never returns the full text
+    assert store.delete_document(doc["doc_id"], workspace_id=W) is True and store.delete_document(doc["doc_id"], workspace_id=W) is False
+    assert store.counts(workspace_id=W) == {"documents": 0, "chunks": 0, "queries": 0}  # chunks go with their document
 
 
 def test_a_query_record_round_trips_and_survives_document_deletion(tmp_path):
     store = Store(str(tmp_path / "s.sqlite3"))
     record = {"question": "q?", "policy": "budgeted", "corpus_version": "v1", "model": {"model_id": "m"}, "response_type": "abstain",
               "abstention": {"category": "no_evidence"}, "citations": [{"chunk_text": "kept"}]}
-    qid = store.add_query("2026-11-10T00:00:00+00:00", record)
-    back = store.query(qid)
+    qid = store.add_query("2026-11-10T00:00:00+00:00", record, workspace_id=W, user_id=None)
+    back = store.query(qid, workspace_id=W)
     assert back["query_id"] == qid and back["citations"] == [{"chunk_text": "kept"}] and back["corpus_version"] == "v1"
-    assert store.query(qid + 1) is None and store.counts()["queries"] == 1
+    assert store.query(qid + 1, workspace_id=W) is None and store.counts(workspace_id=W)["queries"] == 1
 
 
 def test_a_store_persists_across_instances(tmp_path):
     path = str(tmp_path / "persist.sqlite3")
     doc, chunks = IN.prepare_document("T", "A fact is here.")
-    Store(path).add_document(doc, chunks)
-    assert [d["doc_id"] for d in Store(path).documents()] == [doc["doc_id"]]
-    assert re.match(r"^c_", Store(path).public_chunks()[0]["chunk_id"])
+    Store(path).add_document(doc, chunks, workspace_id=W)
+    assert [d["doc_id"] for d in Store(path).documents(workspace_id=W)] == [doc["doc_id"]]
+    assert re.match(r"^c_", Store(path).public_chunks(workspace_id=W)[0]["chunk_id"])

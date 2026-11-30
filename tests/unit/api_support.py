@@ -11,8 +11,11 @@ from fastapi.testclient import TestClient
 from ebr.common import canonical
 from ebr.llm import providers as PV
 from ebr.llm import types as T
+from ebr_api import ids as IDS
 from ebr_api.app import create_app
+from ebr_api.auth import WorkspaceContext
 
+LOCAL = WorkspaceContext(IDS.LEGACY_WORKSPACE_ID, None)  # what single-user local mode (EBR_AUTH_MODE=off) acts as
 CONFIG = T.ModelConfig("fake", "fake-api-model", (("seed", 0),))
 ENTITIES = ("Orion Gateway", "Quartz Ledger")
 ATTRIBUTE_WORDS = {"region": "region", "tier": "tier"}

@@ -1,12 +1,13 @@
-"""The application service: ingestion, index rebuilding and query answering with citations and abstention reasons.
+"""The application service: ingestion, answering with citations and abstention reasons, history and deletion, for MANY workspaces.
 
-One shared LLM client, cache, ledger, reader and analyser serve every query and every policy, exactly as in the experiments
-(``ebr.llm.systems.build_policies``). A lock serialises ingestion and queries (a local model answers one request at a time anyway).
+Every operation takes a ``WorkspaceContext`` (see ``ebr_api.auth``): the one thing that proves the caller may act in a workspace. A bare workspace id is refused, and the context
+can only be made from an authenticated principal, so no request parameter can name a workspace. Each workspace has its own ``WorkspaceRuntime`` (index snapshot, cache, ledger,
+reader, analyser, policies); the ``ModelGate`` admits model queries one at a time.
 
 Abstention reasons keep two things apart that the research design insists on never confusing:
   * ``no_evidence`` / ``conflicting_evidence`` / ``unrecognised_question``: the model layer ran cleanly and the retrieved evidence (or the
     question) does not support an answer. These are evidence-based abstentions.
-  * ``model_failure``: some model call failed (empty or unparsable output, a provider error, or an extraction that failed verification).
+  * ``model_failure``: some model call failed (empty or unparsable output, a provider error, a deadline, or an extraction that failed verification).
     The run cannot show that the answer is absent, so the response says so and lists the failures.
 Failure detection is the ledger's (``ebr.llm.ledger.failure_counts``); nothing is inferred from the answer text.
 """
@@ -18,25 +19,32 @@ import threading
 import time
 from typing import Callable, Optional
 
-from ebr.llm import cache as cache_mod
 from ebr.llm import ledger as led
-from ebr.llm import prompts, providers, roles, vocabulary
-from ebr.llm import systems as llm_systems
+from ebr.llm import prompts
 from ebr.llm.types import ProviderError
-from ebr.systems.index import Index
 from ebr_api import ingest
+from ebr_api import runtime as RT
+from ebr_api.auth import WorkspaceContext
 from ebr_api.store import Store
 
-__all__ = ["Service", "ServiceError", "ProviderDisabled", "EmptyCorpus", "NotFound", "POLICIES", "DEFAULT_POLICY", "classify_abstention"]
+__all__ = ["Service", "ServiceError", "ProviderDisabled", "EmptyCorpus", "NotFound", "POLICIES", "DEFAULT_POLICY", "classify_abstention", "PROVIDER_TIMEOUT_SECONDS",
+           "QUERY_DEADLINE_SECONDS", "QUEUE_DEPTH", "QUEUE_WAIT_SECONDS", "PROXY_READ_TIMEOUT_SECONDS"]
 
 POLICIES = ("hybrid-k3-suff", "budgeted")
 DEFAULT_POLICY = "hybrid-k3-suff"
 CONFLICT_PREFIX = "matching statements disagree"  # the wording of ebr.systems.policies.decide(); a test pins it
+PROVIDER_TIMEOUT_SECONDS = 90   # one model call
+QUERY_DEADLINE_SECONDS = 240    # one whole question: no new model call starts after this
+QUEUE_DEPTH = 10                # questions waiting for the model
+QUEUE_WAIT_SECONDS = 90         # how long one may wait
+PROXY_READ_TIMEOUT_SECONDS = 430  # Nginx's proxy_read_timeout (deploy/nginx.conf). The worst case of one request is the wait, plus the deadline, plus ONE more call that
+                                  # started just before the deadline: 90 + 240 + 90 = 420 s, which leaves 10 s of margin
 
 
 class ServiceError(Exception):
     status = 500
     code = "error"
+    retry_after: Optional[int] = None
 
 
 class ProviderDisabled(ServiceError):
@@ -73,52 +81,59 @@ def classify_abstention(analysis, decisions: tuple, entries: tuple) -> dict:
             "reason": "The retrieved documents do not state the asked attribute of the asked entity. " + (last[0].upper() + last[1:] + "." if last else "")}
 
 
+def _need(ctx) -> WorkspaceContext:
+    if not isinstance(ctx, WorkspaceContext):
+        raise TypeError("a WorkspaceContext (from an authenticated principal) is required; a workspace id is not proof of authorisation")
+    return ctx
+
+
 class Service:
     def __init__(self, store: Store, provider=None, *, clock: Callable[[], int] = time.perf_counter_ns, now: Callable[[], str] = _now,
-                 max_chunk_tokens: int = ingest.DEFAULT_CHUNK_TOKENS) -> None:
+                 max_chunk_tokens: int = ingest.DEFAULT_CHUNK_TOKENS, gate: Optional[RT.ModelGate] = None, query_deadline: float = QUERY_DEADLINE_SECONDS,
+                 runtime_idle_seconds: float = 3600.0, runtime_validate_seconds: float = 10.0) -> None:
         self.store, self.provider, self._clock, self._now, self._max_tokens = store, provider, clock, now, max_chunk_tokens
-        self._lock = threading.RLock()
-        self.index: Optional[Index] = None
-        self.corpus_version = "empty"
-        self.policies: dict = {}
-        if provider is not None:
-            self.cache = cache_mod.ResponseCache()
-            self.ledger = led.Ledger(led.PriceTable({provider.config.model_id: led.ModelPrice(0, 0)}))  # local inference: price 0
-            self.client = providers.CachedClient(provider, self.cache, self.ledger)
-            attributes = vocabulary.default_attributes()
-            self.reader, self.analyser = roles.LLMReader(self.client, attributes), roles.LLMAnalyzer(self.client, attributes)
-        self._rebuild()
+        self.gate = gate or RT.ModelGate(QUEUE_DEPTH, QUEUE_WAIT_SECONDS)
+        self.query_deadline = query_deadline
+        self._guarded = RT.DeadlineProvider(provider) if provider is not None else None
+        self.registry = RT.RuntimeRegistry(self._build, idle_seconds=runtime_idle_seconds, validator=store.existing_workspaces, validate_seconds=runtime_validate_seconds)
+        self._probe, self._probe_at, self._probe_clock, self._probe_lock = None, None, time.monotonic, threading.Lock()
+
+    def _build(self, workspace_id: str) -> RT.WorkspaceRuntime:
+        return RT.WorkspaceRuntime(workspace_id, self.store, self._guarded, now=self._now, max_chunk_tokens=self._max_tokens)
+
+    def runtime(self, ctx: WorkspaceContext) -> RT.WorkspaceRuntime:
+        return self.registry.get(_need(ctx).workspace_id)
 
     # ------------------------------------------------------------------ corpus
 
-    def _rebuild(self) -> None:
-        with self._lock:
-            chunks = self.store.public_chunks()
-            if not chunks:
-                self.index, self.corpus_version, self.policies = None, "empty", {}
-                return
-            self.index = Index(chunks)
-            self.corpus_version = self.index.index_hash
-            self.policies = llm_systems.build_policies(self.index, self.reader, self.analyser) if self.provider is not None else {}
+    def ingest(self, ctx: WorkspaceContext, title: str, text: str, *, source: str = "docs", visible_date: Optional[str] = None) -> dict:
+        runtime = self.runtime(ctx)
+        document, chunks = ingest.prepare_document(title, text, source=source, visible_date=visible_date, created_at=self._now(), max_tokens=self._max_tokens)  # CPU work outside any lock
+        created = self._busy_as_error(lambda: runtime.ingest(document, chunks))
+        return {"doc_id": document["doc_id"], "title": document["title"], "source": source, "chunks": len(chunks), "created": created, "corpus_version": runtime.corpus_version}
 
-    def ingest(self, title: str, text: str, *, source: str = "docs", visible_date: Optional[str] = None) -> dict:
-        document, chunks = ingest.prepare_document(title, text, source=source, visible_date=visible_date, created_at=self._now(), max_tokens=self._max_tokens)
-        with self._lock:
-            created = self.store.add_document(document, chunks)
-            if created:
-                self._rebuild()
-        return {"doc_id": document["doc_id"], "title": document["title"], "source": source, "chunks": len(chunks), "created": created,
-                "corpus_version": self.corpus_version}
+    def delete_document(self, ctx: WorkspaceContext, doc_id: str, *, purge_history: bool = False) -> dict:
+        runtime = self.runtime(ctx)
+        if not self._busy_as_error(lambda: runtime.delete_document(doc_id, purge_history)):
+            if purge_history:  # the document may already be gone while answers that used it remain: removing those is still what was asked
+                self.store.delete_queries_citing(doc_id, workspace_id=ctx.workspace_id)
+            raise NotFound(f"no document {doc_id}")
+        return {"deleted": doc_id, "purged_history": purge_history, "corpus_version": runtime.corpus_version}
 
-    def delete_document(self, doc_id: str) -> dict:
-        with self._lock:
-            if not self.store.delete_document(doc_id):
-                raise NotFound(f"no document {doc_id}")
-            self._rebuild()
-        return {"deleted": doc_id, "corpus_version": self.corpus_version}
+    @staticmethod
+    def _busy_as_error(call):
+        try:
+            return call()
+        except RT.WorkspaceBusy as exc:
+            error = ServiceError(str(exc))
+            error.status, error.code, error.retry_after = exc.status, exc.code, exc.retry_after
+            raise error from None
 
-    def documents(self) -> list:
-        return self.store.documents()
+    def documents(self, ctx: WorkspaceContext) -> list:
+        return self.store.documents(workspace_id=_need(ctx).workspace_id)
+
+    def corpus_version(self, ctx: WorkspaceContext) -> str:
+        return self.runtime(ctx).corpus_version
 
     # ------------------------------------------------------------------ queries
 
@@ -129,7 +144,8 @@ class Service:
         return {"provider": config.provider, "model_id": config.model_id, "params": {k: v for k, v in config.params},
                 "prompts": {prompts.ANALYSE_V1.name: prompts.ANALYSE_V1.sha256, prompts.READ_V1.name: prompts.READ_V1.sha256}}
 
-    def query(self, question: str, policy: str = DEFAULT_POLICY) -> dict:
+    def query(self, ctx: WorkspaceContext, question: str, policy: str = DEFAULT_POLICY) -> dict:
+        _need(ctx)
         if policy not in POLICIES:
             raise ValueError(f"policy must be one of {list(POLICIES)}")
         if not isinstance(question, str) or not question.strip():
@@ -140,16 +156,33 @@ class Service:
             raise ValueError(str(exc)) from None
         if self.provider is None:
             raise ProviderDisabled("no language model is configured; set EBR_OLLAMA_ENABLE=1 and EBR_OLLAMA_MODEL to enable the local Ollama provider")
-        with self._lock:
-            if self.index is None:
-                raise EmptyCorpus("no documents have been ingested; POST /documents first")
-            started = self._clock()
-            output = self.policies[policy].run(question)
-            wall_ms = (self._clock() - started) // 1_000_000
-            entries = self.ledger.drain()
-            index, version, titles = self.index, self.corpus_version, self.store.titles()
-        record = self._record(question, policy, output, entries, index, version, titles, wall_ms)
-        record["query_id"] = self.store.add_query(self._now(), record)
+        runtime = self.runtime(ctx)
+        if runtime.snapshot is None:
+            raise EmptyCorpus("no documents have been ingested; add a document first")
+        try:
+            ticket = self.gate.acquire(ctx.key)  # refused at once when the queue is full or this user already has a question in line
+        except RT.GateError as exc:
+            error = ServiceError(str(exc))
+            error.status, error.code, error.retry_after = exc.status, exc.code, exc.retry_after
+            raise error from None
+        entries = ()
+        try:
+            with runtime.query_lock:
+                snapshot = runtime.snapshot  # read at OUR turn: the newest corpus; an ingest during the run does not change what this run uses
+                if snapshot is None:
+                    raise EmptyCorpus("no documents have been ingested; add a document first")
+                started = self._clock()
+                try:
+                    with RT.query_deadline(self.query_deadline):
+                        output = snapshot.policies[policy].run(question)
+                finally:
+                    entries = runtime.ledger.drain()  # always: a failed run must not leave its entries for the next question
+                wall_ms = (self._clock() - started) // 1_000_000
+        finally:
+            self.gate.release(ticket, ctx.key)
+        titles = self.store.titles(workspace_id=ctx.workspace_id)
+        record = self._record(question, policy, output, entries, snapshot.index, snapshot.version, titles, wall_ms)
+        record["query_id"] = self.store.add_query(self._now(), record, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
         return record
 
     def _record(self, question, policy, output, entries, index, version, titles, wall_ms) -> dict:
@@ -181,29 +214,59 @@ class Service:
             "corpus_version": version, "model": self.model_summary(),
         }
 
-    def get_query(self, query_id: int) -> dict:
-        record = self.store.query(query_id)
+    # ------------------------------------------------------------------ history (30 days, enforced by the store)
+
+    def get_query(self, ctx: WorkspaceContext, query_id: int) -> dict:
+        record = self.store.query(query_id, workspace_id=_need(ctx).workspace_id)
         if record is None:
             raise NotFound(f"no query {query_id}")
         return record
 
+    def queries(self, ctx: WorkspaceContext, limit: int = 50, before: Optional[int] = None) -> list:
+        return self.store.queries(workspace_id=_need(ctx).workspace_id, limit=limit, before=before)
+
+    def delete_query(self, ctx: WorkspaceContext, query_id: int) -> dict:
+        if not self.store.delete_query(query_id, workspace_id=_need(ctx).workspace_id):
+            raise NotFound(f"no query {query_id}")
+        return {"deleted": query_id}
+
+    def clear_queries(self, ctx: WorkspaceContext) -> dict:
+        return {"deleted": self.store.clear_queries(workspace_id=_need(ctx).workspace_id)}
+
     # ------------------------------------------------------------------ health
 
-    def health(self) -> dict:
+    def health(self, ctx: Optional[WorkspaceContext] = None) -> dict:
+        """Liveness and configuration. With a context it also reports that workspace's corpus and counts; without one it reveals nothing about any workspace."""
         out = {"status": "ok", "provider_enabled": self.provider is not None, "model": self.model_summary(), "policies": list(POLICIES),
-               "default_policy": DEFAULT_POLICY, "corpus_version": self.corpus_version, "store": getattr(self.store, "backend", "unknown"), **self.store.counts()}
+               "default_policy": DEFAULT_POLICY, "store": getattr(self.store, "backend", "unknown"), "queue": self.gate.status()}
+        if ctx is not None:
+            out.update({"corpus_version": self.corpus_version(ctx), **self.store.counts(workspace_id=_need(ctx).workspace_id)})
         if self.provider is None:
             out["status"] = "degraded"
             out["detail"] = "no language model configured; ingestion works, queries return 503"
             return out
+        out.update(self._probe_model())
+        return out
+
+    PROBE_SECONDS = 5.0
+
+    def _probe_model(self) -> dict:
+        """Asks the model server whether the model is installed, at most once per ``PROBE_SECONDS`` however often /health is called (it is reachable without signing in)."""
         lister = getattr(self.provider, "list_models", None)
-        if lister is not None:
+        if lister is None:
+            return {}
+        with self._probe_lock:
+            now = self._probe_clock()
+            if self._probe is not None and now - self._probe_at < self.PROBE_SECONDS:
+                return dict(self._probe)
+            found = {}
             try:
                 installed = lister()
                 name = self.provider.config.model_id
-                out["provider_reachable"], out["model_installed"] = True, name in installed or f"{name}:latest" in installed
-                if not out["model_installed"]:
-                    out["status"], out["detail"] = "degraded", f"model {name!r} is not installed locally"
+                found["provider_reachable"], found["model_installed"] = True, name in installed or f"{name}:latest" in installed
+                if not found["model_installed"]:
+                    found["status"], found["detail"] = "degraded", f"model {name!r} is not installed locally"
             except ProviderError as exc:
-                out["provider_reachable"], out["status"], out["detail"] = False, "degraded", f"{exc.code}: {exc.message}"
-        return out
+                found["provider_reachable"], found["status"], found["detail"] = False, "degraded", f"{exc.code}: {exc.message}"
+            self._probe, self._probe_at = found, now
+            return dict(found)
