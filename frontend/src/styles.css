@@ -106,3 +106,48 @@ footer { margin-top: 24px; text-align: center; }
 .result.stale { opacity: 0.72; border-style: dashed; }
 .result.stale .answer { text-decoration: line-through; text-decoration-thickness: 1px; }
 .banner { flex-basis: 100%; }
+
+/* ---- accounts, history, dialogs (additions: the look of the existing screens is unchanged) ---- */
+.topright { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.account { display: flex; align-items: center; gap: 10px; }
+button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--line); padding: 5px 12px; font-weight: 500; }
+button.secondary { background: var(--neutral-bg); color: var(--neutral); }
+button.danger { background: var(--bad); color: var(--card); }
+button.plain { padding: 0; font-weight: 500; text-decoration: underline; }
+button.link.plain { color: var(--accent); }
+button.left { text-align: left; }
+.row.end { justify-content: flex-end; margin-top: 14px; }
+.grow { flex: 1 1 auto; min-width: 0; }
+.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; cursor: pointer; }
+.check input { width: auto; }
+.text-bad { color: var(--bad); }
+.empty { color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 14px; text-align: center; margin: 8px 0 0; }
+.skeleton { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.45; } }
+.hint { align-self: flex-end; }
+.gate { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 20px; }
+.gate-card { width: 100%; max-width: 440px; }
+.gate-card h1 { margin-bottom: 4px; }
+.gate-card h2 { margin: 18px 0 10px; }
+.gate-foot { text-align: center; max-width: 440px; }
+.queue { display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--muted); }
+.queue .dot { width: 8px; height: 8px; }
+.busy-queue { color: var(--warn); }
+.dismissible { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 14px; }
+.history { list-style: none; margin: 8px 0 0; padding: 0; }
+.history li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 8px; border-bottom: 1px solid var(--line); border-radius: 6px; }
+.history li:last-child { border-bottom: 0; }
+.history li.active { background: var(--neutral-bg); }
+.history li button.link.plain { overflow-wrap: anywhere; font-weight: 600; }
+.card + .card, main + section.card { margin-top: 18px; }
+.grid .card + .card { margin-top: 0; }
+.overlay { position: fixed; inset: 0; background: rgba(10, 14, 22, 0.55); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+.dialog { max-width: 480px; width: 100%; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); }
+@media (max-width: 560px) {
+  .page { padding: 12px 12px 32px; }
+  .card { padding: 14px; }
+  .facts > div { grid-template-columns: 1fr; gap: 0; }
+  .top { flex-direction: column; align-items: stretch; }
+  .history li { align-items: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
