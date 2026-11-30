@@ -84,7 +84,7 @@ def test_nginx_serves_the_ui_proxies_api_resolves_the_backend_late_and_sets_secu
     assert "location /api/ {" in code and "rewrite ^/api/(.*)$ /$1 break;" in code and "proxy_pass $backend;" in code
     assert "set $backend http://backend:8731;" in code and "resolver 127.0.0.11" in code  # late resolution: a recreated backend (new IP) is found again
     assert "proxy_pass http://backend:8731/" not in code  # the static form would cache the old IP forever
-    assert "proxy_set_header Host $http_host;" in code and "$proxy_host" not in code and "proxy_read_timeout 330s;" in code  # a model answer can take minutes
+    assert "proxy_set_header Host $http_host;" in code and "$proxy_host" not in code and "proxy_read_timeout 430s;" in code  # a model answer can take minutes
     assert "try_files $uri /index.html;" in code and "location = /nginx-health" in code
     # every location that adds a header also includes the security headers (nginx drops inherited add_header lines otherwise)
     for block in re.findall(r"location [^{]+\{(.*?)\n    \}", code, re.S):
@@ -115,7 +115,7 @@ def test_exactly_one_service_publishes_a_port_and_only_on_loopback():
     assert re.search(r'ports:\n\s+- "127\.0\.0\.1:\$\{EBR_PUBLIC_PORT:-8080\}:8080"', frontend)
     for name in ("postgres", "migrate", "backend"):
         assert "ports:" not in service(COMPOSE, name), name  # PostgreSQL and the backend are reachable only inside the compose network
-    assert "0.0.0.0" not in COMPOSE.replace("EBR_API_HOST: 0.0.0.0", "")  # the single wide bind is the backend's address INSIDE the private network
+    assert "0.0.0.0" not in COMPOSE  # nothing listens on every interface: the backend binds its address on the "web" network alone
 
 
 def test_the_backend_starts_only_after_the_database_is_healthy_and_the_migrations_have_succeeded():
@@ -159,6 +159,27 @@ def test_nginx_refuses_unknown_host_headers_forwards_the_real_one_and_hides_the_
     assert "server_name 127.0.0.1 localhost;" in real and "default_server" not in real
     assert re.search(r"location ~ \^/api/\(docs\|redoc\|openapi\\\.json\) \{\s+return 404;", real)
     assert real.index("openapi") < real.index("location /api/ {")  # the block precedes the proxy rule
+
+
+def test_nginx_limits_password_guessing_routes_tightly_and_the_api_generally_and_answers_429_in_json_with_retry_after():
+    conf = read("deploy", "nginx.conf")
+    code = code_lines(conf)
+    assert re.search(r"limit_req_zone \$binary_remote_addr zone=ebr_auth:\d+m rate=6r/m;", code) and re.search(r"limit_req_zone \$binary_remote_addr zone=ebr_api:\d+m rate=20r/s;", code)
+    assert "limit_req_status 429;" in code and "error_page 429 = @rate_limited;" in code
+    auth = re.search(r"location ~ \^/api/auth/\(([^)]*)\)\$ \{\s+limit_req zone=ebr_auth burst=5 nodelay;", code)
+    assert auth and set(auth.group(1).split("|")) == {"login", "accept-invite", "accept-reset", "password"}  # every route that checks a secret
+    assert re.search(r"location /api/ \{\s+limit_req zone=ebr_api burst=\d+ nodelay;", code)
+    assert code.index("location ~ ^/api/auth/") < code.index("location /api/ {")  # the tight rule is matched first (regex locations win over prefix ones)
+    handler = code.split("location @rate_limited {", 1)[1].split("\n    }", 1)[0]
+    assert 'add_header Retry-After "' in handler and "default_type application/json;" in handler and '"code":"rate_limited"' in handler and "return 429" in handler
+
+
+def test_nginx_forwards_the_connecting_address_replacing_anything_the_client_sent_and_trusts_no_forwarded_header():
+    code = code_lines(read("deploy", "nginx.conf"))
+    assert code.count("proxy_set_header X-Forwarded-For $remote_addr;") == 2  # both proxied locations overwrite it
+    assert "$proxy_add_x_forwarded_for" not in code and "real_ip" not in code and "set_real_ip_from" not in code  # the plain file never believes a client-supplied header
+    headers = read("deploy", "nginx-security-headers.conf")
+    assert 'Cross-Origin-Opener-Policy "same-origin"' in headers and 'Cross-Origin-Resource-Policy "same-origin"' in headers
 
 
 def test_postgres_keeps_only_the_capabilities_its_entrypoint_needs_and_everything_has_a_process_limit():

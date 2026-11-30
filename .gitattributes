@@ -1,0 +1,8 @@
+# Files that are executed on Linux hosts or inside containers must keep LF line endings even when checked out on Windows (core.autocrlf would turn them into CRLF,
+# and `sh script.sh` then fails on the stray carriage returns).
+*.sh text eol=lf
+*.conf text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.sql text eol=lf
+Dockerfile* text eol=lf

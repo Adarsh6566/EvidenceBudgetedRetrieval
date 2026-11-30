@@ -89,10 +89,14 @@ services:
     environment:
       <<: *database
       EBR_DB_WAIT_SECONDS: "60"            # the store also waits for every migration to be recorded before it accepts work
-      EBR_API_HOST: 0.0.0.0                # inside the private network only; nothing is published
+      EBR_API_HOST: ${EBR_WEB_BACKEND_IP:-172.30.252.2}   # the backend's address on the "web" network ONLY: it does not listen on any other network it joins (the model gate's, for one)
       EBR_API_PORT: "8731"
       EBR_API_ALLOWED_HOSTS: localhost,127.0.0.1   # Nginx forwards the browser's own Host, so a rebinding page is refused here too
       EBR_API_ALLOWED_ORIGINS: http://127.0.0.1:${EBR_PUBLIC_PORT:-8080},http://localhost:${EBR_PUBLIC_PORT:-8080}
+      # THIS file is the single-user deployment: Nginx publishes only on 127.0.0.1 and there are no accounts. Because the backend listens on 0.0.0.0 inside the private
+      # network, the application refuses to run without accounts unless this is stated; compose.roles.yaml (the hosted configuration) switches accounts on.
+      EBR_AUTH_MODE: "off"
+      EBR_AUTH_OFF_ACKNOWLEDGED: private-network-only
       # EBR_OLLAMA_ENABLE / EBR_OLLAMA_MODEL are deliberately not set: the model server is not part of this stack.
     secrets:
       - ebr_db_password
@@ -102,9 +106,11 @@ services:
       migrate:
         condition: service_completed_successfully
     networks:
-      - private
+      private: {}
+      web:
+        ipv4_address: ${EBR_WEB_BACKEND_IP:-172.30.252.2}
     healthcheck:
-      test: ["CMD", "python", "-c", "import json,sys,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8731/health', timeout=4)); sys.exit(0 if d.get('api_version') and d.get('store')=='postgresql' else 1)"]
+      test: ["CMD", "python", "-c", "import json,os,sys,urllib.request; d=json.load(urllib.request.urlopen(urllib.request.Request('http://'+os.environ['EBR_API_HOST']+':8731/health', headers={'Host': os.environ['EBR_API_ALLOWED_HOSTS'].split(',')[0]}), timeout=4)); sys.exit(0 if d.get('api_version') and d.get('store')=='postgresql' else 1)"]
       interval: 10s
       timeout: 6s
       retries: 6
@@ -130,8 +136,9 @@ services:
       backend:
         condition: service_healthy
     networks:
-      - private
-      - edge
+      web:
+        ipv4_address: ${EBR_WEB_FRONTEND_IP:-172.30.252.3}   # pinned too: after a restart or a reboot the first container up would otherwise take the backend's pinned address
+      edge: {}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/nginx-health"]
       interval: 10s
@@ -148,11 +155,26 @@ services:
       - no-new-privileges:true
 
 networks:
-  # postgres, migrate, backend and the frontend talk here; "internal" means no route to the internet or the host's network.
+  # postgres, migrate, backend (and the admin container): the database's only network. "internal": no route to the internet or the host.
   private:
     internal: true
-  # Publishing a port needs a normal network; only the frontend joins it.
-  edge: {}
+  # frontend <-> backend and nothing else: the proxy path. The frontend is NOT on "private", so it cannot reach PostgreSQL. Pinned so the backend can listen on this
+  # network's address alone (see EBR_API_HOST); the frontend is pinned as well so that restart order can never swap them. Override the three variables
+  # (EBR_WEB_SUBNET, EBR_WEB_BACKEND_IP, EBR_WEB_FRONTEND_IP) together if the range collides with one of yours.
+  web:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${EBR_WEB_SUBNET:-172.30.252.0/29}
+  # Publishing a port needs a normal network; only the frontend joins it. Masquerading is off, so a container here has no route to the internet (inbound published
+  # traffic and its answers are unaffected); what the host itself lets it reach is the host firewall's business (deploy/model_firewall.sh).
+  # Pinned (override with EBR_EDGE_SUBNET) so the host firewall rules (deploy/model_firewall.sh) can name it and keep matching after the network is recreated.
+  edge:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: ${EBR_EDGE_SUBNET:-172.30.253.0/28}
 
 secrets:
   ebr_db_password:

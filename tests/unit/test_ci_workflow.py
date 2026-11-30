@@ -342,9 +342,11 @@ def test_backup_directories_are_created_private_on_posix():
         pytest.skip("POSIX permission bits do not exist on Windows")
     target = os.path.join(tempfile.mkdtemp(), "new_backups")
 
-    def fake(args, stdin_path=None, stdin_text=None, stdout_path=None):
+    def fake(args, stdin_path=None, stdin_text=None, stdout_path=None, extra_env=None):
         if args[0] == "pg_dump":
             open(stdout_path, "wb").write(b"x")
+        if args[0] == "psql":  # the metadata queries a backup now makes
+            return 0, ("documents|0|"+chr(10)+"chunks|0|"+chr(10)+"queries|0|" if "md5(string_agg" in args[-1] else "1,2"), ""
         return 0, "TABLE", ""
 
     B.backup(fake, "ebr", "ebr", target)

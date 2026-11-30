@@ -1,0 +1,35 @@
+# Public, TLS-terminating hosting (an OVERLAY; use it together with compose.yaml AND compose.roles.yaml, never alone):
+#
+#   python deploy/hosted.py render --domain ebr.example.org      # writes deploy/rendered/nginx.hosted.conf (git-ignored)
+#   (put fullchain.pem and privkey.pem in ./tls/, or set EBR_TLS_DIR; renewals use the webroot ./tls/acme)
+#   EBR_DOMAIN=ebr.example.org docker compose -f compose.yaml -f compose.roles.yaml -f compose.hosted.yaml up -d
+#
+# What changes: Nginx publishes 80 and 443 on every interface (container ports 8080 and 8443; it stays unprivileged), runs the rendered configuration (TLS, redirect, HSTS,
+# exactly one accepted host name), and the backend accepts exactly that host and origin and builds administrator links from it. The private network, the backend's lack of a
+# published port, the read-only filesystem and the dropped capabilities are those of compose.yaml and are not touched. The host firewall belongs to the host
+# (docs/DEPLOYMENT.md, "Firewall"): only 22 (from the administrators' addresses), 80 and 443 should be reachable from outside.
+services:
+  backend:
+    environment:
+      EBR_API_ALLOWED_HOSTS: ${EBR_DOMAIN:?set EBR_DOMAIN to the public host name}
+      EBR_API_ALLOWED_ORIGINS: https://${EBR_DOMAIN}
+      EBR_PUBLIC_URL: https://${EBR_DOMAIN}
+
+  admin:
+    environment:
+      EBR_PUBLIC_URL: https://${EBR_DOMAIN}      # invitation and reset links point at the public site
+
+  frontend:
+    ports: !override
+      - "80:8080"
+      - "443:8443"
+    volumes:
+      - ./deploy/rendered/nginx.hosted.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${EBR_TLS_DIR:-./tls}:/etc/nginx/tls:ro
+      - ${EBR_TLS_DIR:-./tls}/acme:/var/www/acme:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/nginx-health"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 5s

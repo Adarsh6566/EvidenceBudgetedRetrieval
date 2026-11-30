@@ -1,0 +1,68 @@
+# Model connectivity (an OVERLAY; use it with compose.yaml, normally also compose.roles.yaml). Ollama is NOT containerised: it runs on the host (or another private machine).
+#
+#   EBR_OLLAMA_MODEL=<model name> docker compose -f compose.yaml -f compose.roles.yaml -f compose.model.yaml up -d
+#
+# How the backend reaches the model without having a route to anything else:
+#   backend ---(internal network "model", 172.30.250.0/28)---> model-gate ---(network "egress", 172.30.251.0/29)---> model-host:11434 (Ollama)
+# * The backend stays on the internal networks only: no route to the internet, to the host, or to any other machine. Its one new neighbour is the gate at the pinned
+#   address 172.30.250.10, which the backend's transport accepts only as a literal private IP (ebr_api/model_transport.py).
+# * The gate (an unprivileged Nginx, deploy/model-gate.conf) forwards POST /api/chat and GET /api/tags to ``model-host`` and refuses every other path and method, so even a
+#   compromised backend cannot pull, copy, delete or create models on the model server.
+# * ``model-host`` is the Docker host by default (host-gateway). To use another private machine set EBR_MODEL_HOST_IP to its literal IP address.
+# * The gate is the only container on "egress", at the pinned address 172.30.251.2, so the host firewall can name it as the one source allowed to reach the model server.
+# * The HOST must allow only the gate to reach Ollama (and Ollama must listen where the gate can reach it): see docs/DEPLOYMENT.md, "Model server and firewall".
+#   Compose cannot do that part; deploy/model_firewall.sh prepares the rules and does nothing until you run it as root.
+services:
+  model-gate:
+    image: nginxinc/nginx-unprivileged:1.27-alpine
+    restart: unless-stopped
+    extra_hosts:
+      - "model-host:${EBR_MODEL_HOST_IP:-host-gateway}"
+    volumes:
+      - ./deploy/model-gate.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      model:
+        ipv4_address: 172.30.250.10
+      egress:
+        ipv4_address: 172.30.251.2
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:11434/gate-health"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 5s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    pids_limit: 50
+    security_opt:
+      - no-new-privileges:true
+
+  backend:
+    environment:
+      EBR_OLLAMA_ENABLE: "1"
+      EBR_OLLAMA_MODEL: ${EBR_OLLAMA_MODEL:?set EBR_OLLAMA_MODEL to the model name the model server serves}
+      EBR_MODEL_ADDRESS: 172.30.250.10
+    depends_on:
+      model-gate:
+        condition: service_healthy
+    networks:
+      model: {}
+
+networks:
+  # Backend and gate only. "internal": nothing on it can route out, and the host cannot be reached through it.
+  model:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.250.0/28
+  # The gate only: the one network with a route to the host. Pinned so the host firewall can name the gate's address (deploy/model_firewall.sh).
+  # No masquerading: nothing here can reach the internet or any machine that is not on this host; the host's own firewall decides which host ports the gate may reach.
+  egress:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: 172.30.251.0/29

@@ -1,0 +1,86 @@
+# Least-privilege database roles for the production stack (an OVERLAY on compose.yaml; nothing here is applied until you choose to):
+#
+#   python deploy/db.py secret --roles                   # once: secrets/ebr_<role>_password.txt for the four login roles (never overwritten, never printed)
+#   python deploy/db.py provision-roles --production     # once, with PostgreSQL running: create the roles, move ownership, grant privileges
+#   python deploy/db.py stack-up --roles                 # then: docker compose -f compose.yaml -f compose.roles.yaml up ...
+#
+# What changes, per service. Each service mounts ONLY the secret of the role it uses:
+#   postgres  ebr_db_password        the bootstrap superuser, unchanged. Nothing else uses it any more (break-glass work and restores only).
+#   migrate   ebr_migrator_password  the one-shot step that applies migrations: DDL through ebr_owner (SET ROLE), then re-asserts the privileges.
+#   backend   ebr_runtime_password   data privileges only: no DDL, no TRUNCATE, no DELETE on users or workspaces (see code/ebr_api/roles.py).
+#   frontend  (none)
+# The admin role (CLI) and the backup role (pg_dump) are NOT mounted into any long-running service: the backup tool reads its secret on the host and passes the
+# password to the container as an environment value by name; the admin CLI is run on demand.
+#
+# The ``admin`` service is the administration CLI as an on-demand container (profile "admin": it never starts with ``up``). It mounts ONLY the ebr_admin secret, the
+# private network and the host's backups folder (EBR_BACKUP_DIR, default ./backups: the erasure log and the backups live there, outside every volume the stack can delete):
+#   docker compose -f compose.yaml -f compose.roles.yaml run --rm admin invite --email someone@example.org
+#   docker compose -f compose.yaml -f compose.roles.yaml run --rm admin status
+# (EBR_PUBLIC_URL, set by compose.hosted.yaml, makes the invitation links point at the public site; otherwise pass it in the environment.) The folder must be writable by
+# EBR_ADMIN_UID:EBR_ADMIN_GID (default 10001:10001, the image's user): ``chown 10001:10001 backups`` once.
+#
+# It also switches the application to ACCOUNTS (EBR_AUTH_MODE=required): without a first administrator nobody can sign in. The admin tooling (python -m ebr_api.admin)
+# needs the ADMIN role's secret and the host's backups/ folder (the erasure log), so it is the on-demand ``admin`` service below, not a long-running one.
+# Order matters: with this overlay but without the roles provisioned, the backend cannot log in. Back up first (python deploy/db.py preflight / backup).
+secrets:
+  ebr_admin_password:
+    file: ./secrets/ebr_admin_password.txt
+  ebr_migrator_password:
+    file: ./secrets/ebr_migrator_password.txt
+  ebr_runtime_password:
+    file: ./secrets/ebr_runtime_password.txt
+
+services:
+  migrate:
+    environment:
+      EBR_DB_USER: ebr_migrator
+      EBR_DB_PASSWORD_FILE: /run/secrets/ebr_migrator_password
+      EBR_DB_SET_ROLE: ebr_owner        # objects the migrations create belong to the owner role
+      EBR_DB_APPLY_GRANTS: "1"          # and the privileges of ebr_api/roles.py are re-asserted after every run
+    secrets: !override
+      - ebr_migrator_password
+
+  backend:
+    environment:
+      EBR_DB_USER: ebr_runtime
+      EBR_DB_PASSWORD_FILE: /run/secrets/ebr_runtime_password
+      EBR_AUTH_MODE: required                # invite-only accounts: every route but login, invitation, reset and a minimal /health needs a session
+      EBR_AUTH_OFF_ACKNOWLEDGED: ""          # (the single-user acknowledgement of compose.yaml does not carry over)
+      EBR_TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16   # the backend is reachable only from Nginx on the private network: its X-Forwarded-For is believed, nobody else's
+      # The public name, TLS (the session cookie is Secure and __Host- prefixed, so it only works over https or on localhost) and EBR_PUBLIC_URL come from compose.hosted.yaml.
+    secrets: !override
+      - ebr_runtime_password
+
+  admin:
+    image: ebr-backend:local
+    profiles: ["admin"]
+    entrypoint: ["python", "-m", "ebr_api.admin"]
+    command: ["status"]
+    restart: "no"
+    user: "${EBR_ADMIN_UID:-10001}:${EBR_ADMIN_GID:-10001}"
+    environment:
+      EBR_DB_HOST: postgres
+      EBR_DB_PORT: "5432"
+      EBR_DB_NAME: ${EBR_DB_NAME:-ebr}
+      EBR_DB_USER: ebr_admin
+      EBR_DB_PASSWORD_FILE: /run/secrets/ebr_admin_password
+      EBR_DB_WAIT_SECONDS: "30"
+      EBR_BACKUP_DIR: /backups
+      EBR_PUBLIC_URL: ${EBR_PUBLIC_URL:-http://127.0.0.1:${EBR_PUBLIC_PORT:-8080}}
+    secrets:
+      - ebr_admin_password
+    volumes:
+      - ${EBR_BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - private
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    pids_limit: 50
+    security_opt:
+      - no-new-privileges:true

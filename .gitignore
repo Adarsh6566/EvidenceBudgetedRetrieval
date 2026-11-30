@@ -23,3 +23,7 @@ secrets/
 
 # Database backups (pg_dump files hold all stored documents); never commit
 backups/
+
+# Hosted deployment: rendered Nginx configuration and certificates (never commit)
+deploy/rendered/
+tls/
