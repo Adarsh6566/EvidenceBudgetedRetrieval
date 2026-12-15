@@ -1,6 +1,6 @@
 # Project status and hand-over guide
 
-*Written 2026-11-30 for anyone joining or resuming this project. Read this first; it tells you what exists, what is proven, what is not, what to do next, and which file holds what. If something here disagrees with the code or a test, the code and tests win: fix this file.*
+*Written 2026-11-30 (companions: [GUIDED-TOUR.md](GUIDED-TOUR.md) for newcomers, [interview.md](interview.md) for defending it) for anyone joining or resuming this project. Read this first; it tells you what exists, what is proven, what is not, what to do next, and which file holds what. If something here disagrees with the code or a test, the code and tests win: fix this file.*
 
 ---
 
@@ -165,6 +165,7 @@ PostgreSQL integration tests need a **disposable** cluster, never the production
 | File | What it contains |
 |---|---|
 | **[PROJECT-STATUS.md](PROJECT-STATUS.md)** | this hand-over guide |
+| **[GUIDED-TOUR.md](GUIDED-TOUR.md)** | plain-language tour for a complete newcomer: vocabulary, completion scoreboard, folder map, a question traced step by step, learning path, safe hands-on commands |
 | **[interview.md](interview.md)** | a study guide that explains every part of the project (research and engineering) in interview form: pitches, design decisions and the alternatives rejected, numbers, war stories, hard questions with answers |
 | [docs/OCI-PROVISIONING.md](docs/OCI-PROVISIONING.md) | **the executable plan**: 15 approval-gated stages for Oracle Cloud, exact commands, cost model, stop conditions, rollback, the 22 approvals |
 | [docs/OCI-RUNBOOK.md](docs/OCI-RUNBOOK.md) | the longer rationale behind it (Always Free vs Pay As You Go decision table, proven-where matrix); partly superseded |

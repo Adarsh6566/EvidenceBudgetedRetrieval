@@ -8,6 +8,7 @@ A research project on retrieval systems that decide, under a cost and latency bu
 
 | Order | File | What it gives you |
 |---|---|---|
+| 0 | **[GUIDED-TOUR.md](GUIDED-TOUR.md)** | **Complete newcomer? Start here.** Plain-language explanation of the whole project, a completion scoreboard, vocabulary, a folder map, a question traced step by step, an 11-step learning path and safe hands-on commands |
 | 1 | **[PROJECT-STATUS.md](PROJECT-STATUS.md)** | **Where the project stands and how to continue it**: what exists, what is verified, what is *not* proven, next steps (deployment and research), how to run and test, working agreements, a map of every important file |
 | 2 | **[interview.md](interview.md)** | A study guide that explains the whole project — research design, retrieval and LLM layer, security, database, deployment, testing, war stories, hard questions with answers, numbers — in the form of interview preparation. Also the fastest way for a newcomer to learn *why* things are the way they are |
 | 3 | [docs/FINAL-SUMMARY.md](docs/FINAL-SUMMARY.md) | Research architecture, findings, limitations, known risks |
@@ -17,7 +18,7 @@ A research project on retrieval systems that decide, under a cost and latency bu
 
 | File | Contents |
 |---|---|
-| [PROJECT-STATUS.md](PROJECT-STATUS.md), [interview.md](interview.md) | hand-over guide and study guide (see above) |
+| [GUIDED-TOUR.md](GUIDED-TOUR.md), [PROJECT-STATUS.md](PROJECT-STATUS.md), [interview.md](interview.md) | newcomer tour, hand-over guide and study guide (they complement each other: *what and where* / *where we stand and what next* / *how to defend it*) |
 | [docs/OCI-PROVISIONING.md](docs/OCI-PROVISIONING.md) | the final provisioning instructions |
 | [docs/OCI-RUNBOOK.md](docs/OCI-RUNBOOK.md) | the longer rationale (Always Free vs Pay As You Go, what is proven where); partly superseded by the file above |
 | [docs/PRODUCTION-ROLLOUT.md](docs/PRODUCTION-ROLLOUT.md) | application-side rollout: overlays, network topology, firewall, migration, rollback |

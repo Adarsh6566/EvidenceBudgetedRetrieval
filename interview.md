@@ -2,7 +2,9 @@
 
 A study guide for defending this project in any technical interview: research, machine-learning/LLM engineering, backend, security, databases, DevOps/cloud, testing, and "tell me about a time" questions. Everything here is **true to what was built and measured**, with the number and the file it comes from. Where something was **not** done or **not** proven, this guide says so; in an interview the honest answer beats a confident guess, and this project gives you real material for it.
 
-**Up to date with:** branch `phase1/workspace-isolation`, 2026-11-30. Companion files: [PROJECT-STATUS.md](PROJECT-STATUS.md) (where the project stands), [docs/FINAL-SUMMARY.md](docs/FINAL-SUMMARY.md) (research summary), [docs/OCI-PROVISIONING.md](docs/OCI-PROVISIONING.md) (deployment plan).
+**Up to date with:** branch `phase1/workspace-isolation`, 2026-12-15. Companion files: **[GUIDED-TOUR.md](GUIDED-TOUR.md)** (plain-language introduction and map; read it first if any term here is unfamiliar), [PROJECT-STATUS.md](PROJECT-STATUS.md) (where the project stands), [docs/FINAL-SUMMARY.md](docs/FINAL-SUMMARY.md) (research summary), [docs/OCI-PROVISIONING.md](docs/OCI-PROVISIONING.md) (deployment plan). The tour *teaches* the project; this guide teaches you to *defend* it.
+
+**"How finished is it?" (have this answer ready; details in §21):** design 100 %, research instrument ~95 %, application ~95 %, tests ~95 %, deployment package written 100 % but executed 0 %, research *result* ~20 % (hypothesis unproven). Overall roughly two-thirds of the full vision.
 
 ---
 
@@ -496,3 +498,40 @@ Each one is real, was found by *running* something, and now has a regression tes
 | rendered-topology test | `tests/unit/test_network_topology.py` |
 | smoke test | `deploy/smoke_accounts.py` |
 | the plan | `docs/OCI-PROVISIONING.md` |
+
+---
+
+## 21. Completion, résumé lines, and technology-choice questions
+
+### "How much of it is done?" — a 30-second honest answer
+*"Building is about 90 % done and proving is about half done. The research design and the experiment instrument are complete and frozen; the application and its security are implemented and rehearsed on disposable stacks with about 1,900 passing tests. What is not done: the research hypothesis is unproven — one 20-question pilot showed no significant difference — and nothing has been deployed to a real cloud host, so the Oracle kernel firewall, Let's Encrypt, ARM64 build and model speed are unverified. The deployment plan is written as 15 approval-gated stages."* Table: [GUIDED-TOUR.md](GUIDED-TOUR.md) §2.
+
+### Résumé bullets (every number is verifiable in the repository)
+- Built a deterministic benchmark and experiment harness (standard-library Python) to test whether an evidence-sufficiency policy beats fixed top-k retrieval under a cost budget; results protected by SHA-256 manifests; five policies, exact-fraction rank fusion.
+- Designed a strict-JSON LLM layer with mechanical grounding (verbatim-quote, whole-token and closed-vocabulary checks), content-addressed caching and an integer micro-USD cost ledger; ran a pilot on a local 8B model and reported a null result honestly.
+- Turned the research core into an invite-only multi-user service (FastAPI, React, PostgreSQL, Nginx, Docker Compose): server-side sessions, CSRF origin checks, lockout, per-user workspaces, bounded model queue.
+- Hardened it with five least-privilege PostgreSQL roles, gated expand/contract migrations, hash-chained erasure log with erasure-aware backups, five Docker networks, a model gate and a host firewall; verified with a 35-check reachability matrix and a 46-check end-to-end smoke test.
+- Wrote and rehearsed a 15-stage approval-gated Oracle Cloud rollout plan with cost model, stop conditions and rollback; 1,944 Python and 34 frontend tests.
+
+### Why this technology? (give the reason *and* the alternative)
+| Choice | Reason | Alternative and why not |
+|---|---|---|
+| Python standard library for the research core | Reproducibility, no dependency drift, easy to audit determinism | NumPy/pandas: faster, but floats and library versions threaten bit-for-bit reproducibility |
+| BM25 + trigram + RRF with exact Fractions | Cheap, explainable, no model; ties break deterministically | Dense embeddings: stronger recall but add a model, nondeterminism and a new variable (kept as future work, RQ7) |
+| FastAPI | Typed request models, async-friendly, small | Django: heavier; Flask: fewer built-in validations |
+| One worker process | The model queue, rate limiter and runtime registry live in memory; one worker keeps them correct | Several workers need shared stores (see §18) |
+| PostgreSQL (SQLite for local demo) | Real roles and grants, concurrency, a proper migration path | SQLite cannot give per-role privileges |
+| React + Vite | Component state machine for the login → upload → ask journey, easy tests | Server-rendered pages: simpler but harder to test the flow |
+| Nginx in front | TLS, rate limits, headers, static files | Letting the app do it: duplicates and weakens separation |
+| Ollama on the host, not in a container | Direct access to the CPU/GPU, simple model management | In a container: extra network hop and no benefit on one machine |
+| Oracle Always Free A1 | ₹0 target, 2 OCPU/12 GB is enough for a small model | Cloud GPU: faster but not free; owner chose cost control |
+
+### "What would you do differently?"
+1. Run the held-out wording experiment *before* building the application, so the product follows the finding instead of preceding it.
+2. Add a continuous-integration job for the Linux container suite from day one (Windows-versus-Linux differences such as line endings and POSIX permission bits only surfaced when the Linux run was added; `.gitattributes` now pins LF for Linux-executed files).
+3. Write the reachability matrix before the network configuration (it found real defects; a test-first approach would have found them sooner).
+
+### Three questions to ask the interviewer (shows maturity)
+- "How do you decide when a negative research result is enough to stop an engineering investment?"
+- "How do you verify isolation claims in your own infrastructure — configuration review or probing from inside?"
+- "Who owns the decision to promote a pilot to production, and on what evidence?"
